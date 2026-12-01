@@ -164,6 +164,37 @@ export function exportStateAsJson(state: AppState): void {
   downloadAnchor.remove();
 }
 
+export function exportSectionStateAsJson(state: AppState, grade: string, section: string): void {
+  const sectionStudents = state.students.filter(s => s.grade === grade && s.section === section);
+  const sectionStudentIds = new Set(sectionStudents.map(s => s.id));
+  const sectionEvaluations: Record<string, StudentEvaluationRecord> = {};
+  Object.keys(state.evaluations || {}).forEach(studentId => {
+    if (sectionStudentIds.has(studentId)) {
+      sectionEvaluations[studentId] = state.evaluations[studentId];
+    }
+  });
+
+  const payload = {
+    schoolInfo: state.schoolInfo,
+    grade,
+    section,
+    exportedAt: new Date().toISOString(),
+    students: sectionStudents,
+    evaluations: sectionEvaluations,
+    customPhrases: state.customPhrases || []
+  };
+
+  const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(payload, null, 2));
+  const downloadAnchor = document.createElement('a');
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const cleanGrade = grade.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '_');
+  downloadAnchor.setAttribute('href', dataStr);
+  downloadAnchor.setAttribute('download', `Respaldo_${cleanGrade}_Sec_${section}_${dateStr}.json`);
+  document.body.appendChild(downloadAnchor);
+  downloadAnchor.click();
+  downloadAnchor.remove();
+}
+
 export function mergeEvaluations(
   cloudEvals: Record<string, StudentEvaluationRecord> = {},
   localEvals: Record<string, StudentEvaluationRecord> = {}

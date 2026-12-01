@@ -180,10 +180,10 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   <button
                     onClick={onOpenBackup}
                     title="Descargar o restaurar copia de seguridad JSON de tu aula"
-                    className="px-4 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 border border-white/25 transition-all hover:scale-[1.02] cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl bg-white hover:bg-amber-50 text-slate-900 font-extrabold text-xs flex items-center justify-center gap-1.5 border border-white shadow-md transition-all hover:scale-[1.02] cursor-pointer"
                   >
-                    <Database className="w-4 h-4 text-amber-300" />
-                    <span>Respaldo</span>
+                    <Database className="w-4 h-4 text-blue-700" />
+                    <span>Respaldo (JSON)</span>
                   </button>
                 )}
               </div>
@@ -386,7 +386,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           <div className="pt-4 border-t border-slate-100 mt-4 flex items-center gap-2">
             <button
               onClick={() => onNavigateToBulletin()}
-              className="flex-1 py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+              className="flex-1 py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Ver Boletines</span>
@@ -394,10 +394,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             <button
               onClick={onExportExcel}
               title="Descargar Registro en Excel"
-              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
             >
               <FileSpreadsheet className="w-4 h-4" />
             </button>
+            {onOpenBackup && (
+              <button
+                onClick={onOpenBackup}
+                title="Copia de seguridad JSON de tu aula"
+                className="py-2 px-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-bold text-xs flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <Database className="w-3.5 h-3.5 text-blue-700" />
+                <span>Respaldo</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -210,11 +210,12 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {/* Admin & Coord: Respaldo JSON */}
-            {(isAdmin || isCoordinadora) && (
+            {/* All roles: Respaldo JSON (Admin/Coord: centro completo; Docente: copia de su aula) */}
+            {(isAdmin || isCoordinadora || isDocente) && (
               <button
                 onClick={onOpenSettings}
-                className="bg-slate-700 hover:bg-slate-600 text-white px-2.5 py-1 rounded-full font-medium flex items-center gap-1 transition-colors"
+                title={isDocente ? 'Descargar o restaurar copia de seguridad JSON de tu aula' : 'Respaldo y configuración del centro'}
+                className="bg-slate-700 hover:bg-slate-600 text-white px-2.5 py-1 rounded-full font-semibold flex items-center gap-1 transition-colors cursor-pointer border border-white/15"
               >
                 <span>💾 Respaldo</span>
               </button>

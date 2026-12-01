@@ -889,8 +889,38 @@ export default function App() {
   };
 
   const handleImportJson = (importedState: AppState) => {
+    markLocalUserEdit();
     setState(importedState);
     saveStateToStorage(importedState);
+  };
+
+  const handleImportTeacherSectionJson = (
+    imported: Partial<AppState>,
+    grade: GradeLevel,
+    section: string
+  ) => {
+    markLocalUserEdit();
+    setState(prev => {
+      const sectionStudentIds = new Set(
+        prev.students
+          .filter(s => s.grade === grade && s.section === section)
+          .map(s => s.id)
+      );
+
+      const nextEvaluations = { ...prev.evaluations };
+      Object.entries(imported.evaluations || {}).forEach(([studentId, rec]) => {
+        if (sectionStudentIds.has(studentId) && rec) {
+          nextEvaluations[studentId] = rec;
+        }
+      });
+
+      const nextState: AppState = {
+        ...prev,
+        evaluations: nextEvaluations
+      };
+      saveStateToStorage(nextState);
+      return nextState;
+    });
   };
 
   // If user is not authenticated, show institutional MINERD Login Screen
@@ -953,6 +983,7 @@ export default function App() {
               setReportInitialMode('section');
               setActiveTab('reports');
             }}
+            onOpenBackup={() => setIsSettingsOpen(true)}
             onExportExcel={() => {
               const grade = currentUser.grade || state.selectedGrade;
               const section = currentUser.section || state.selectedSection;
@@ -1115,12 +1146,14 @@ export default function App() {
 
       <SchoolSettingsModal
         state={state}
+        currentUser={currentUser}
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         onSaveSchoolInfo={(info) => setState(prev => ({ ...prev, schoolInfo: info }))}
         onSaveSupabaseConfig={(config) => setState(prev => ({ ...prev, supabaseConfig: config }))}
         onResetData={handleResetData}
         onImportJson={handleImportJson}
+        onImportTeacherSectionJson={handleImportTeacherSectionJson}
       />
 
       <StudentManager

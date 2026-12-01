@@ -38,7 +38,10 @@ export function getInitialState(): AppState {
             executionLogs: []
           };
         } else {
-          // Keep cron on daily frequency to minimize Supabase load
+          // Always sync credentials with active environment defaults and keep daily cron
+          parsed.supabaseConfig.url = DEFAULT_SUPABASE_URL || parsed.supabaseConfig.url;
+          parsed.supabaseConfig.anonKey = DEFAULT_SUPABASE_ANON_KEY || parsed.supabaseConfig.anonKey;
+          parsed.supabaseConfig.tableName = parsed.supabaseConfig.tableName || 'evaluaciones_inicial';
           parsed.supabaseConfig.cronFrequency = 'daily';
           parsed.supabaseConfig.cronIntervalMinutes = 1440;
         }
@@ -197,11 +200,14 @@ export function exportSectionStateAsJson(state: AppState, grade: string, section
 
 export function mergeEvaluations(
   cloudEvals: Record<string, StudentEvaluationRecord> = {},
-  localEvals: Record<string, StudentEvaluationRecord> = {}
+  localEvals: Record<string, StudentEvaluationRecord> = {},
+  dirtyStudentIds?: Set<string>
 ): Record<string, StudentEvaluationRecord> {
   const merged: Record<string, StudentEvaluationRecord> = { ...cloudEvals };
 
   Object.keys(localEvals || {}).forEach(studentId => {
+    const isDirty = dirtyStudentIds?.has(studentId) ?? false;
+
     if (!merged[studentId]) {
       merged[studentId] = localEvals[studentId];
       return;
@@ -230,19 +236,44 @@ export function mergeEvaluations(
         const localHasObs = !!(localPeriod.observations?.strengths?.trim() || localPeriod.observations?.recommendations?.trim());
         const cloudHasObs = !!(cloudPeriod.observations?.strengths?.trim() || cloudPeriod.observations?.recommendations?.trim());
 
-        // Merge scores: combine and prioritize whichever is defined and newest
+        // If this browser explicitly edited this student in this session and its timestamp is >= cloud, trust localPeriod
+        if (isDirty && localTime >= cloudTime) {
+          merged[studentId] = {
+            ...merged[studentId],
+            [p]: {
+              ...localPeriod,
+              isCompleted: !!(localPeriod.observations?.strengths?.trim() && localPeriod.observations?.recommendations?.trim())
+            }
+          };
+          return;
+        }
+
+        // If local is completely untouched/empty, always preserve cloud data
+        if (!localHasScores && !localHasObs && localTime === 0) {
+          return;
+        }
+
+        // Non-destructive merge prioritizing populated & newer period fields
         const mergedScores = { ...(cloudPeriod.scores || {}) };
         Object.keys(localPeriod.scores || {}).forEach(k => {
-          if (localPeriod.scores[k] && (!mergedScores[k] || localTime >= cloudTime)) {
-            mergedScores[k] = localPeriod.scores[k];
+          const localVal = localPeriod.scores[k];
+          const cloudVal = mergedScores[k];
+          if (localVal && (!cloudVal || localTime > cloudTime)) {
+            mergedScores[k] = localVal;
           }
         });
 
-        // Merge observations: take newest or non-empty
         let mergedObs = cloudPeriod.observations || { strengths: '', recommendations: '' };
-        if (localHasObs && (!cloudHasObs || localTime >= cloudTime)) {
+        if (localHasObs && (!cloudHasObs || localTime > cloudTime)) {
           mergedObs = localPeriod.observations;
         }
+
+        const mergedAttendance =
+          localTime > cloudTime && localPeriod.attendance?.diasLaborados
+            ? localPeriod.attendance
+            : cloudPeriod.attendance?.diasLaborados
+            ? cloudPeriod.attendance
+            : localPeriod.attendance;
 
         merged[studentId] = {
           ...merged[studentId],
@@ -250,9 +281,9 @@ export function mergeEvaluations(
             ...cloudPeriod,
             scores: mergedScores,
             observations: mergedObs,
-            attendance: localPeriod.attendance?.diasLaborados ? localPeriod.attendance : cloudPeriod.attendance,
+            attendance: mergedAttendance,
             isCompleted: !!(mergedObs.strengths?.trim() && mergedObs.recommendations?.trim()),
-            updatedAt: localTime >= cloudTime ? localPeriod.updatedAt : cloudPeriod.updatedAt
+            updatedAt: localTime > cloudTime ? localPeriod.updatedAt : cloudPeriod.updatedAt
           }
         };
       }

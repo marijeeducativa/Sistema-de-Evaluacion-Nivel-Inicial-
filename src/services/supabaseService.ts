@@ -1,4 +1,5 @@
-import { SupabaseConfig, AppState, CronLogEntry, CronTaskType } from '../types';
+import { SupabaseConfig, AppState, CronLogEntry, CronTaskType, CustomPhrase } from '../types';
+import { mergeEvaluations } from './storage';
 
 export interface PingResult {
   success: boolean;
@@ -47,6 +48,7 @@ export async function pingSupabase(config: SupabaseConfig): Promise<PingResult> 
 
     const response = await fetch(testEndpoint, {
       method: 'GET',
+      cache: 'no-store',
       headers: {
         'apikey': config.anonKey.trim(),
         'Authorization': `Bearer ${config.anonKey.trim()}`,
@@ -91,10 +93,38 @@ export async function pingSupabase(config: SupabaseConfig): Promise<PingResult> 
   }
 }
 
+export interface SyncMergeOptions {
+  dirtyStudentIds?: Set<string>;
+  forceOverwriteStructural?: boolean;
+  skipPreMerge?: boolean;
+}
+
+function mergeCustomPhrases(
+  cloudPhrases: CustomPhrase[] = [],
+  localPhrases: CustomPhrase[] = []
+): CustomPhrase[] {
+  const byId = new Map<string, CustomPhrase>();
+  cloudPhrases.forEach(p => {
+    if (p?.id) byId.set(p.id, p);
+  });
+  localPhrases.forEach(p => {
+    if (p?.id) byId.set(p.id, p);
+  });
+  return Array.from(byId.values());
+}
+
 export async function syncStateToSupabase(
   state: AppState, 
-  onProgress?: (msg: string) => void
-): Promise<{ success: boolean; message: string; durationMs: number; status: number }> {
+  onProgress?: (msg: string) => void,
+  options?: SyncMergeOptions
+): Promise<{
+  success: boolean;
+  message: string;
+  durationMs: number;
+  status: number;
+  mergedState?: AppState;
+  updatedAt?: string;
+}> {
   const { supabaseConfig } = state;
   const startTime = performance.now();
 
@@ -110,18 +140,74 @@ export async function syncStateToSupabase(
   const cleanUrl = supabaseConfig.url.trim().replace(/\/+$/, '');
   const tableName = (supabaseConfig.tableName || 'evaluaciones_inicial').trim();
   const endpoint = `${cleanUrl}/rest/v1/${tableName}`;
-
-  onProgress?.(`Enviando copia a tabla '${tableName}'...`);
+  const schoolCode = state.schoolInfo.code || '05102';
 
   try {
-    const recordId = `eval-${state.schoolInfo.code || '05102'}`;
+    let stateToSave: AppState = state;
+
+    // Read-Merge-Write safeguard: never overwrite another teacher's or admin's changes in the cloud
+    if (!options?.skipPreMerge) {
+      onProgress?.('Sincronizando cambios de otras aulas antes de guardar...');
+      const latestCloud = await fetchLatestStateFromSupabase(supabaseConfig, schoolCode);
+
+      if (!latestCloud.success && !latestCloud.notFound) {
+        const durationMs = Math.round(performance.now() - startTime);
+        return {
+          success: false,
+          message: latestCloud.message || 'No se pudo verificar el estado previo en Supabase; se reintentará automáticamente.',
+          durationMs,
+          status: 0
+        };
+      }
+
+      if (latestCloud.success && latestCloud.data) {
+        const cloud = latestCloud.data;
+        const mergedEvaluations = mergeEvaluations(
+          cloud.evaluations || {},
+          state.evaluations || {},
+          options?.dirtyStudentIds
+        );
+
+        const useLocalStructural = Boolean(options?.forceOverwriteStructural);
+        stateToSave = {
+          ...cloud,
+          ...state,
+          schoolInfo: useLocalStructural
+            ? state.schoolInfo
+            : cloud.schoolInfo?.name
+            ? cloud.schoolInfo
+            : state.schoolInfo,
+          students: useLocalStructural
+            ? state.students
+            : cloud.students && cloud.students.length > 0
+            ? cloud.students
+            : state.students,
+          teachers: useLocalStructural
+            ? state.teachers
+            : cloud.teachers && cloud.teachers.length > 0
+            ? cloud.teachers
+            : state.teachers,
+          users: useLocalStructural
+            ? state.users
+            : cloud.users && cloud.users.length > 0
+            ? cloud.users
+            : state.users,
+          customPhrases: mergeCustomPhrases(cloud.customPhrases || [], state.customPhrases || []),
+          evaluations: mergedEvaluations
+        };
+      }
+    }
+
+    onProgress?.(`Enviando copia a tabla '${tableName}'...`);
+    const recordId = `eval-${schoolCode}`;
+    const updatedAtIso = new Date().toISOString();
     const payload = {
       id: recordId,
-      school_code: state.schoolInfo.code || '05102',
-      academic_year: state.schoolInfo.academicYear || '2024-2025',
-      period: state.currentPeriod || 'P1',
-      data: state,
-      updated_at: new Date().toISOString()
+      school_code: schoolCode,
+      academic_year: stateToSave.schoolInfo.academicYear || '2024-2025',
+      period: stateToSave.currentPeriod || 'P1',
+      data: stateToSave,
+      updated_at: updatedAtIso
     };
 
     const controller = new AbortController();
@@ -147,7 +233,9 @@ export async function syncStateToSupabase(
         success: true, 
         message: `Copia de seguridad guardada en Supabase tabla '${tableName}' (${durationMs}ms).`,
         durationMs,
-        status: response.status
+        status: response.status,
+        mergedState: stateToSave,
+        updatedAt: updatedAtIso
       };
     } else {
       const errText = await response.text().catch(() => '');
@@ -172,33 +260,50 @@ export async function syncStateToSupabase(
 export async function fetchLatestStateFromSupabase(
   config: SupabaseConfig,
   schoolCode: string = '05102'
-): Promise<{ success: boolean; data?: AppState; updatedAt?: string; message: string }> {
+): Promise<{ success: boolean; notFound?: boolean; data?: AppState; updatedAt?: string; message: string }> {
   if (!config.url || !config.anonKey) {
     return { success: false, message: 'Faltan credenciales de Supabase.' };
   }
 
   const cleanUrl = config.url.trim().replace(/\/+$/, '');
   const tableName = (config.tableName || 'evaluaciones_inicial').trim();
-  const endpoint = `${cleanUrl}/rest/v1/${tableName}?select=*&order=updated_at.desc&limit=1`;
+  const recordId = `eval-${schoolCode || '05102'}`;
+  const primaryEndpoint = `${cleanUrl}/rest/v1/${tableName}?id=eq.${encodeURIComponent(recordId)}&select=*&limit=1`;
+  const fallbackEndpoint = `${cleanUrl}/rest/v1/${tableName}?select=*&order=updated_at.desc&limit=1`;
 
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-    const response = await fetch(endpoint, {
+    const headers = {
+      'apikey': config.anonKey.trim(),
+      'Authorization': `Bearer ${config.anonKey.trim()}`,
+      'Content-Type': 'application/json'
+    };
+
+    let response = await fetch(primaryEndpoint, {
       method: 'GET',
-      headers: {
-        'apikey': config.anonKey.trim(),
-        'Authorization': `Bearer ${config.anonKey.trim()}`,
-        'Content-Type': 'application/json'
-      },
+      cache: 'no-store',
+      headers,
       signal: controller.signal
     });
 
-    clearTimeout(timeoutId);
-
     if (response.ok) {
-      const records = await response.json();
+      let records = await response.json();
+      if (!Array.isArray(records) || records.length === 0) {
+        response = await fetch(fallbackEndpoint, {
+          method: 'GET',
+          cache: 'no-store',
+          headers,
+          signal: controller.signal
+        });
+        if (response.ok) {
+          records = await response.json();
+        }
+      }
+
+      clearTimeout(timeoutId);
+
       if (Array.isArray(records) && records.length > 0 && records[0].data) {
         return { 
           success: true, 
@@ -207,8 +312,9 @@ export async function fetchLatestStateFromSupabase(
           message: 'Datos recuperados exitosamente desde Supabase.' 
         };
       }
-      return { success: false, message: 'No hay registros en Supabase todavía.' };
+      return { success: false, notFound: true, message: 'No hay registros en Supabase todavía.' };
     } else {
+      clearTimeout(timeoutId);
       return { success: false, message: `Error al consultar Supabase (HTTP ${response.status})` };
     }
   } catch (err: any) {

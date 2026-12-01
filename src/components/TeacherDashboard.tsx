@@ -20,7 +20,8 @@ import {
   ShieldCheck,
   Calendar,
   HeartHandshake,
-  BarChart3
+  BarChart3,
+  Database
 } from 'lucide-react';
 
 interface TeacherDashboardProps {
@@ -30,6 +31,7 @@ interface TeacherDashboardProps {
   onNavigateToObservations: () => void;
   onNavigateToBulletin: (studentId?: string) => void;
   onNavigateToReports?: () => void;
+  onOpenBackup?: () => void;
   onExportExcel: () => void;
 }
 
@@ -40,6 +42,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   onNavigateToObservations,
   onNavigateToBulletin,
   onNavigateToReports,
+  onOpenBackup,
   onExportExcel
 }) => {
   const currentPeriod = state.currentPeriod;
@@ -162,14 +165,28 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
               <MessageSquare className="w-4 h-4 text-amber-300" />
               Redactar Observaciones
             </button>
-            {onNavigateToReports && (
-              <button
-                onClick={onNavigateToReports}
-                className="px-5 py-2.5 rounded-xl bg-teal-600/90 hover:bg-teal-500 text-white font-bold text-xs sm:text-sm border border-teal-400/40 flex items-center justify-center gap-2 transition-all hover:scale-[1.02]"
-              >
-                <BarChart3 className="w-4 h-4 text-teal-100" />
-                Reporte Analítico ({currentPeriod})
-              </button>
+            {(onNavigateToReports || onOpenBackup) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {onNavigateToReports && (
+                  <button
+                    onClick={onNavigateToReports}
+                    className="px-4 py-2.5 rounded-xl bg-teal-600/90 hover:bg-teal-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 border border-teal-400/40 transition-all hover:scale-[1.02] cursor-pointer"
+                  >
+                    <BarChart3 className="w-4 h-4 text-teal-100" />
+                    <span>Reporte ({currentPeriod})</span>
+                  </button>
+                )}
+                {onOpenBackup && (
+                  <button
+                    onClick={onOpenBackup}
+                    title="Descargar o restaurar copia de seguridad JSON de tu aula"
+                    className="px-4 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 border border-white/25 transition-all hover:scale-[1.02] cursor-pointer"
+                  >
+                    <Database className="w-4 h-4 text-amber-300" />
+                    <span>Respaldo</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>

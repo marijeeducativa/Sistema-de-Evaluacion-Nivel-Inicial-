@@ -1,13 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   AppState, 
+  AppUser,
+  GradeLevel,
   SchoolInfo, 
   SupabaseConfig,
   CronFrequency,
   CronTaskType
 } from '../types';
 import { runCronMaintenanceTask } from '../services/supabaseService';
-import { exportStateAsJson } from '../services/storage';
+import { exportStateAsJson, exportSectionStateAsJson } from '../services/storage';
 import { 
   X, 
   Upload, 
@@ -28,26 +30,34 @@ import {
 
 interface SchoolSettingsModalProps {
   state: AppState;
+  currentUser?: AppUser;
   isOpen: boolean;
   onClose: () => void;
   onSaveSchoolInfo: (info: SchoolInfo) => void;
   onSaveSupabaseConfig: (config: SupabaseConfig) => void;
   onResetData: () => void;
   onImportJson: (importedState: AppState) => void;
+  onImportTeacherSectionJson?: (importedState: Partial<AppState>, grade: GradeLevel, section: string) => void;
 }
 
 export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
   state,
+  currentUser,
   isOpen,
   onClose,
   onSaveSchoolInfo,
   onSaveSupabaseConfig,
   onResetData,
-  onImportJson
+  onImportJson,
+  onImportTeacherSectionJson
 }) => {
-  if (!isOpen) return null;
+  const isDocente = currentUser?.role === 'docente';
+  const teacherGrade = currentUser?.grade || state.selectedGrade;
+  const teacherSection = currentUser?.section || state.selectedSection;
 
-  const [activeTab, setActiveTab] = useState<'school' | 'supabase' | 'backup'>('supabase');
+  const [activeTab, setActiveTab] = useState<'school' | 'supabase' | 'backup'>(
+    isDocente ? 'backup' : 'supabase'
+  );
   const [schoolData, setSchoolData] = useState<SchoolInfo>({ ...state.schoolInfo });
   const [supabaseData, setSupabaseData] = useState<SupabaseConfig>({ 
     ...state.supabaseConfig,
@@ -58,6 +68,16 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
   const [isRunningCron, setIsRunningCron] = useState(false);
   const [cronExecutionResult, setCronExecutionResult] = useState<string>('');
   const [logoPreview, setLogoPreview] = useState<string | undefined>(state.schoolInfo.logoBase64);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(isDocente ? 'backup' : 'supabase');
+      setSchoolData({ ...state.schoolInfo });
+      setLogoPreview(state.schoolInfo.logoBase64);
+    }
+  }, [isOpen, isDocente, state.schoolInfo]);
+
+  if (!isOpen) return null;
 
   // Logo file upload handler
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -125,8 +145,13 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
         try {
           const parsed = JSON.parse(evt.target?.result as string);
           if (parsed.students && parsed.evaluations && parsed.schoolInfo) {
-            onImportJson(parsed);
-            alert('¡Copia de seguridad importada con éxito!');
+            if (isDocente && onImportTeacherSectionJson) {
+              onImportTeacherSectionJson(parsed, teacherGrade, teacherSection);
+              alert(`¡Copia de seguridad de ${teacherGrade} "${teacherSection}" restaurada con éxito!`);
+            } else {
+              onImportJson(parsed);
+              alert('¡Copia de seguridad importada con éxito!');
+            }
             onClose();
           } else {
             alert('El archivo no contiene una estructura válida de evaluación MINERD.');
@@ -164,10 +189,12 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Configuración & Mantenimiento
+                {isDocente ? `Respaldo de Evaluaciones · ${teacherGrade} "${teacherSection}"` : 'Configuración & Mantenimiento'}
               </h2>
               <p className="text-xs text-slate-500">
-                Cron Jobs para Supabase, datos institucionales y copias de seguridad.
+                {isDocente
+                  ? 'Descarga o restaura copias de seguridad en formato JSON de las evaluaciones de tu aula.'
+                  : 'Cron Jobs para Supabase, datos institucionales y copias de seguridad.'}
               </p>
             </div>
           </div>
@@ -181,27 +208,31 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
 
         {/* Tab Navigation */}
         <div className="flex border-b border-slate-200 bg-white px-6 gap-4 text-xs font-semibold">
-          <button
-            onClick={() => setActiveTab('supabase')}
-            className={`py-3 border-b-2 transition-all flex items-center gap-1.5 ${
-              activeTab === 'supabase' ? 'border-teal-800 text-teal-900 font-bold' : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>Cron Job & Supabase</span>
-            {supabaseData.cronEnabled && (
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('school')}
-            className={`py-3 border-b-2 transition-all flex items-center gap-1.5 ${
-              activeTab === 'school' ? 'border-teal-800 text-teal-900 font-bold' : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <Building2 className="w-4 h-4" />
-            <span>Datos del Centro</span>
-          </button>
+          {!isDocente && (
+            <>
+              <button
+                onClick={() => setActiveTab('supabase')}
+                className={`py-3 border-b-2 transition-all flex items-center gap-1.5 ${
+                  activeTab === 'supabase' ? 'border-teal-800 text-teal-900 font-bold' : 'border-transparent text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Clock className="w-4 h-4" />
+                <span>Cron Job & Supabase</span>
+                {supabaseData.cronEnabled && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                )}
+              </button>
+              <button
+                onClick={() => setActiveTab('school')}
+                className={`py-3 border-b-2 transition-all flex items-center gap-1.5 ${
+                  activeTab === 'school' ? 'border-teal-800 text-teal-900 font-bold' : 'border-transparent text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Building2 className="w-4 h-4" />
+                <span>Datos del Centro</span>
+              </button>
+            </>
+          )}
           <button
             onClick={() => setActiveTab('backup')}
             className={`py-3 border-b-2 transition-all flex items-center gap-1.5 ${
@@ -540,15 +571,34 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
           {/* TAB 3: BACKUP AND RESTORE */}
           {activeTab === 'backup' && (
             <div className="space-y-4">
-              
+              {isDocente && (
+                <div className="p-4 border border-blue-200 rounded-lg bg-blue-50 space-y-2">
+                  <h3 className="font-bold text-blue-950 text-xs">
+                    Descargar Respaldo de Mi Aula ({teacherGrade} &quot;{teacherSection}&quot;)
+                  </h3>
+                  <p className="text-[11px] text-blue-900 leading-relaxed">
+                    Guarda en tu computadora o USB una copia en JSON con tus estudiantes, calificaciones de P1, P2 y P3, asistencia y observaciones cualitativas.
+                  </p>
+                  <button
+                    onClick={() => exportSectionStateAsJson(state, teacherGrade, teacherSection)}
+                    className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded text-xs transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Descargar Respaldo de Mi Aula (JSON)</span>
+                  </button>
+                </div>
+              )}
+
               <div className="p-4 border border-slate-200 rounded-lg bg-slate-50 space-y-2">
-                <h3 className="font-bold text-slate-900 text-xs">Descargar Respaldo Completo</h3>
+                <h3 className="font-bold text-slate-900 text-xs">
+                  {isDocente ? 'Descargar Respaldo General del Centro (Opcional)' : 'Descargar Respaldo Completo'}
+                </h3>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
                   Exporta toda la información (estudiantes, maestros, calificaciones de P1, P2 y P3, observaciones cualitativas y configuración de centro) en un archivo JSON portátil.
                 </p>
                 <button
                   onClick={() => exportStateAsJson(state)}
-                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded text-xs transition-colors flex items-center gap-1.5 shadow-xs"
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded text-xs transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   <span>Descargar JSON de Respaldo</span>
@@ -556,9 +606,13 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
               </div>
 
               <div className="p-4 border border-slate-200 rounded-lg bg-slate-50 space-y-2">
-                <h3 className="font-bold text-slate-900 text-xs">Restaurar Copia de Seguridad JSON</h3>
+                <h3 className="font-bold text-slate-900 text-xs">
+                  {isDocente ? `Restaurar Copia de Seguridad de ${teacherGrade} "${teacherSection}"` : 'Restaurar Copia de Seguridad JSON'}
+                </h3>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Sube un archivo de evaluación previamente exportado para restaurar todos los registros.
+                  {isDocente
+                    ? `Sube un archivo JSON previamente respaldado para restaurar únicamente las evaluaciones y observaciones de tu sección (${teacherGrade} "${teacherSection}") sin afectar otras aulas.`
+                    : 'Sube un archivo de evaluación previamente exportado para restaurar todos los registros.'}
                 </p>
                 <label className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-slate-300 hover:bg-slate-100 rounded text-xs font-semibold cursor-pointer transition-colors shadow-2xs">
                   <Upload className="w-4 h-4 text-teal-800" />
@@ -567,24 +621,26 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
                 </label>
               </div>
 
-              <div className="p-4 border border-rose-200 rounded-lg bg-rose-50/50 space-y-2">
-                <h3 className="font-bold text-rose-900 text-xs">Reiniciar a Datos Iniciales del MINERD</h3>
-                <p className="text-[11px] text-rose-700 leading-relaxed">
-                  Esta acción restaurará la base de datos a los 8 docentes y 80+ estudiantes semilla del Centro Educativo Santo Domingo.
-                </p>
-                <button
-                  onClick={() => {
-                    if (confirm('¿Está seguro de reiniciar los datos a la plantilla original de demostración? Se perderán las modificaciones locales no exportadas.')) {
-                      onResetData();
-                      onClose();
-                    }
-                  }}
-                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded text-xs transition-colors flex items-center gap-1.5 shadow-xs"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Restablecer Datos Semilla</span>
-                </button>
-              </div>
+              {!isDocente && (
+                <div className="p-4 border border-rose-200 rounded-lg bg-rose-50/50 space-y-2">
+                  <h3 className="font-bold text-rose-900 text-xs">Reiniciar a Datos Iniciales del MINERD</h3>
+                  <p className="text-[11px] text-rose-700 leading-relaxed">
+                    Esta acción restaurará la base de datos a los 8 docentes y 80+ estudiantes semilla del Centro Educativo Santo Domingo.
+                  </p>
+                  <button
+                    onClick={() => {
+                      if (confirm('¿Está seguro de reiniciar los datos a la plantilla original de demostración? Se perderán las modificaciones locales no exportadas.')) {
+                        onResetData();
+                        onClose();
+                      }
+                    }}
+                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded text-xs transition-colors flex items-center gap-1.5 shadow-xs"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restablecer Datos Semilla</span>
+                  </button>
+                </div>
+              )}
 
             </div>
           )}

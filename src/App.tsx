@@ -83,11 +83,41 @@ export default function App() {
   const [moveStudentTargetId, setMoveStudentTargetId] = useState<string | undefined>();
   const [targetStudentForDetails, setTargetStudentForDetails] = useState<string | undefined>();
 
-  // Cloud Auto-Sync State
+  // Cloud Auto-Sync State & Multi-Device Conflict-Free Refs
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'saving' | 'synced' | 'error'>('synced');
   const [lastCloudSyncTime, setLastCloudSyncTime] = useState<string>('');
   const autoSaveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isInitialMount = useRef(true);
+  const currentUserRef = useRef<AppUser | null>(currentUser);
+  const stateRef = useRef<AppState>(state);
+  const dirtyStudentIdsRef = useRef<Set<string>>(new Set());
+  const hasStructuralEditsRef = useRef(false);
+  const hasPendingLocalSyncRef = useRef(false);
+  const skipNextCloudPushRef = useRef(false);
+  const skipPreMergeOnceRef = useRef(false);
+  const isSyncingRef = useRef(false);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  const markStudentsDirty = useCallback((studentIds: string[]) => {
+    markLocalUserEdit();
+    studentIds.forEach(id => {
+      if (id) dirtyStudentIdsRef.current.add(id);
+    });
+    hasPendingLocalSyncRef.current = true;
+  }, []);
+
+  const markStructuralDirty = useCallback(() => {
+    markLocalUserEdit();
+    hasStructuralEditsRef.current = true;
+    hasPendingLocalSyncRef.current = true;
+  }, []);
 
   // Enforce teacher classroom lock on currentUser change
   useEffect(() => {
@@ -105,85 +135,185 @@ export default function App() {
     }
   }, [currentUser]);
 
-  // 1. Initial Cloud Sync on Startup: pull latest data if mobile/pc has older cache
-  useEffect(() => {
-    const pullLatestCloudState = async () => {
-      if (!state.supabaseConfig.url || !state.supabaseConfig.anonKey) return;
-      try {
-        setCloudSyncStatus('saving');
-        const res = await fetchLatestStateFromSupabase(state.supabaseConfig);
-        if (res.success && res.data) {
-          const cloudTime = res.updatedAt ? new Date(res.updatedAt).getTime() : 0;
-          const localUserEditTime = getLastUserEditTime();
+  // 1. Pull latest state from Supabase & merge safely without triggering redundant push-back
+  const pullLatestCloudState = useCallback(async (showSpinner: boolean = false) => {
+    const cfg = stateRef.current.supabaseConfig;
+    const schoolCode = stateRef.current.schoolInfo?.code || '05102';
+    if (!cfg.url || !cfg.anonKey || isSyncingRef.current) return;
 
-          // Normalise students
-          const normalizedStudents = (res.data.students || []).map((st: Student) => {
-            if (!st.parentName || st.parentName.includes(' / ') || !st.parentName.startsWith('Familia ')) {
-              return {
-                ...st,
-                parentName: extractFamilyName(st.fullName)
-              };
-            }
-            return st;
-          });
-
-          setState(prev => {
-            // Intelligent evaluation merge: merges grades from both devices without data loss!
-            const mergedEvaluations = mergeEvaluations(res.data!.evaluations || {}, prev.evaluations || {});
-
-            // Teacher classroom lock: NEVER let cloud state override a logged-in teacher's classroom
-            const isDocente = currentUser?.role === 'docente';
-            const targetGrade = (isDocente && currentUser?.grade) 
-              ? currentUser.grade 
-              : (prev.selectedGrade || res.data!.selectedGrade || 'Preprimario');
-
-            const targetSection = (isDocente && currentUser?.section) 
-              ? currentUser.section 
-              : (prev.selectedSection || res.data!.selectedSection || 'A');
-
-            const mergedState: AppState = {
-              ...res.data!,
-              students: normalizedStudents.length > 0 ? normalizedStudents : prev.students,
-              evaluations: mergedEvaluations,
-              selectedGrade: targetGrade,
-              selectedSection: targetSection,
-              users: (res.data!.users && res.data!.users.length > 0) ? res.data!.users : prev.users,
-              supabaseConfig: {
-                ...res.data!.supabaseConfig,
-                ...prev.supabaseConfig,
-                url: prev.supabaseConfig.url || res.data!.supabaseConfig.url,
-                anonKey: prev.supabaseConfig.anonKey || res.data!.supabaseConfig.anonKey,
-              }
+    try {
+      if (showSpinner) setCloudSyncStatus('saving');
+      const res = await fetchLatestStateFromSupabase(cfg, schoolCode);
+      if (res.success && res.data) {
+        const normalizedStudents = (res.data.students || []).map((st: Student) => {
+          if (!st.parentName || st.parentName.includes(' / ') || !st.parentName.startsWith('Familia ')) {
+            return {
+              ...st,
+              parentName: extractFamilyName(st.fullName)
             };
-
-            saveStateToStorage(mergedState, false);
-            return mergedState;
-          });
-
-          setCloudSyncStatus('synced');
-          if (res.updatedAt) {
-            setLastCloudSyncTime(new Date(res.updatedAt).toLocaleTimeString());
           }
-        } else {
-          setCloudSyncStatus('synced');
+          return st;
+        });
+
+        skipNextCloudPushRef.current = true;
+        setState(prev => {
+          const mergedEvaluations = mergeEvaluations(
+            res.data!.evaluations || {},
+            prev.evaluations || {},
+            dirtyStudentIdsRef.current
+          );
+
+          const activeUser = currentUserRef.current;
+          const isDocente = activeUser?.role === 'docente';
+          const targetGrade = (isDocente && activeUser?.grade)
+            ? activeUser.grade
+            : (prev.selectedGrade || res.data!.selectedGrade || 'Preprimario');
+
+          const targetSection = (isDocente && activeUser?.section)
+            ? activeUser.section
+            : (prev.selectedSection || res.data!.selectedSection || 'A');
+
+          const mergedState: AppState = {
+            ...res.data!,
+            students: hasStructuralEditsRef.current
+              ? prev.students
+              : (normalizedStudents.length > 0 ? normalizedStudents : prev.students),
+            teachers: hasStructuralEditsRef.current
+              ? prev.teachers
+              : (res.data!.teachers && res.data!.teachers.length > 0 ? res.data!.teachers : prev.teachers),
+            schoolInfo: hasStructuralEditsRef.current ? prev.schoolInfo : (res.data!.schoolInfo || prev.schoolInfo),
+            evaluations: mergedEvaluations,
+            selectedGrade: targetGrade,
+            selectedSection: targetSection,
+            users: hasStructuralEditsRef.current
+              ? prev.users
+              : ((res.data!.users && res.data!.users.length > 0) ? res.data!.users : prev.users),
+            supabaseConfig: {
+              ...res.data!.supabaseConfig,
+              ...prev.supabaseConfig,
+              url: prev.supabaseConfig.url || res.data!.supabaseConfig.url,
+              anonKey: prev.supabaseConfig.anonKey || res.data!.supabaseConfig.anonKey,
+            }
+          };
+
+          saveStateToStorage(mergedState, false);
+          return mergedState;
+        });
+
+        setCloudSyncStatus('synced');
+        if (res.updatedAt) {
+          setLastCloudSyncTime(new Date(res.updatedAt).toLocaleTimeString());
         }
-      } catch (err) {
-        console.warn('Initial cloud sync check:', err);
-        setCloudSyncStatus('error');
+      } else if (showSpinner) {
+        setCloudSyncStatus('synced');
+      }
+    } catch (err) {
+      console.warn('Cloud sync pull check:', err);
+      if (showSpinner) setCloudSyncStatus('error');
+    }
+  }, []);
+
+  // Initial pull + automatic polling every 20s + refresh when returning to tab
+  useEffect(() => {
+    pullLatestCloudState(true);
+
+    const intervalId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !hasPendingLocalSyncRef.current) {
+        pullLatestCloudState(false);
+      }
+    }, 20000);
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        if (!hasPendingLocalSyncRef.current) {
+          pullLatestCloudState(false);
+        }
       }
     };
 
-    pullLatestCloudState();
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [pullLatestCloudState]);
+
+  // Execute safe Read-Merge-Write push to Supabase
+  const executeCloudPush = useCallback(async (targetState: AppState) => {
+    if (!targetState.supabaseConfig.url || !targetState.supabaseConfig.anonKey) return;
+    isSyncingRef.current = true;
+    setCloudSyncStatus('saving');
+
+    const dirtySnapshot = new Set(dirtyStudentIdsRef.current);
+    const forceStructural = hasStructuralEditsRef.current;
+    const skipPreMerge = skipPreMergeOnceRef.current;
+
+    try {
+      const res = await syncStateToSupabase(targetState, undefined, {
+        dirtyStudentIds: dirtySnapshot,
+        forceOverwriteStructural: forceStructural,
+        skipPreMerge
+      });
+
+      if (res.success) {
+        dirtySnapshot.forEach(id => dirtyStudentIdsRef.current.delete(id));
+        if (dirtyStudentIdsRef.current.size === 0) {
+          hasPendingLocalSyncRef.current = false;
+        }
+        hasStructuralEditsRef.current = false;
+        skipPreMergeOnceRef.current = false;
+
+        if (res.mergedState) {
+          skipNextCloudPushRef.current = true;
+          setState(prev => {
+            const activeUser = currentUserRef.current;
+            const isDocente = activeUser?.role === 'docente';
+            const mergedEvaluations = mergeEvaluations(
+              res.mergedState!.evaluations || {},
+              prev.evaluations || {},
+              dirtyStudentIdsRef.current
+            );
+            const next: AppState = {
+              ...res.mergedState!,
+              evaluations: mergedEvaluations,
+              selectedGrade: isDocente && activeUser?.grade ? activeUser.grade : prev.selectedGrade,
+              selectedSection: isDocente && activeUser?.section ? activeUser.section : prev.selectedSection
+            };
+            saveStateToStorage(next, false);
+            return next;
+          });
+        }
+
+        setCloudSyncStatus('synced');
+        setLastCloudSyncTime(new Date().toLocaleTimeString());
+      } else {
+        setCloudSyncStatus('error');
+      }
+    } catch {
+      setCloudSyncStatus('error');
+    } finally {
+      isSyncingRef.current = false;
+    }
   }, []);
 
-  // 2. Debounced Auto-Save to Supabase whenever evaluations or data change
+  // 2. Debounced Auto-Save to Supabase ONLY when genuine local edits occur
   useEffect(() => {
-    // LocalStorage: Always instant
     saveStateToStorage(state, false);
 
-    // Skip cloud save on initial mount
     if (isInitialMount.current) {
       isInitialMount.current = false;
+      return;
+    }
+
+    if (skipNextCloudPushRef.current) {
+      skipNextCloudPushRef.current = false;
+      return;
+    }
+
+    if (!hasPendingLocalSyncRef.current) {
       return;
     }
 
@@ -195,50 +325,32 @@ export default function App() {
 
     setCloudSyncStatus('saving');
 
-    // Debounce 800ms for fast multi-device reactivity
-    autoSaveTimeoutRef.current = setTimeout(async () => {
-      try {
-        const res = await syncStateToSupabase(state);
-        if (res.success) {
-          setCloudSyncStatus('synced');
-          setLastCloudSyncTime(new Date().toLocaleTimeString());
-        } else {
-          setCloudSyncStatus('error');
-        }
-      } catch {
-        setCloudSyncStatus('error');
-      }
-    }, 800);
+    autoSaveTimeoutRef.current = setTimeout(() => {
+      executeCloudPush(stateRef.current);
+    }, 550);
 
     return () => {
       if (autoSaveTimeoutRef.current) {
         clearTimeout(autoSaveTimeoutRef.current);
       }
     };
-  }, [state.evaluations, state.students, state.schoolInfo, state.teachers, state.customPhrases]);
+  }, [state.evaluations, state.students, state.schoolInfo, state.teachers, state.customPhrases, state.users, executeCloudPush]);
 
-  // Manual immediate cloud sync
+  // Manual immediate cloud sync: pulls latest from cloud if no local pending edits, or merges+pushes if dirty
   const handleManualCloudSync = useCallback(async () => {
-    if (!state.supabaseConfig.url || !state.supabaseConfig.anonKey) {
+    if (!stateRef.current.supabaseConfig.url || !stateRef.current.supabaseConfig.anonKey) {
       setIsSettingsOpen(true);
       return;
     }
     if (autoSaveTimeoutRef.current) {
       clearTimeout(autoSaveTimeoutRef.current);
     }
-    setCloudSyncStatus('saving');
-    try {
-      const res = await syncStateToSupabase(state);
-      if (res.success) {
-        setCloudSyncStatus('synced');
-        setLastCloudSyncTime(new Date().toLocaleTimeString());
-      } else {
-        setCloudSyncStatus('error');
-      }
-    } catch {
-      setCloudSyncStatus('error');
+    if (hasPendingLocalSyncRef.current) {
+      await executeCloudPush(stateRef.current);
+    } else {
+      await pullLatestCloudState(true);
     }
-  }, [state]);
+  }, [executeCloudPush, pullLatestCloudState]);
 
   // 3. Supabase Maintenance Background Cron Job (for prolonged inactivity)
   const cronTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -282,6 +394,7 @@ export default function App() {
   }, [state.supabaseConfig.cronEnabled, state.supabaseConfig.cronFrequency, state.supabaseConfig.cronIntervalMinutes, state.supabaseConfig.url, executeCronMaintenance]);
 
   const handleAddCustomPhrase = (newPhrase: CustomPhrase) => {
+    markStructuralDirty();
     setState(prev => ({
       ...prev,
       customPhrases: [...(prev.customPhrases || []), newPhrase]
@@ -309,6 +422,9 @@ export default function App() {
     } else {
       setActiveTab('dashboard');
     }
+
+    // Immediately pull latest cloud state after login so Admin/Coordinadora/Docente see latest updates
+    pullLatestCloudState(true);
   };
 
   const handleLogout = () => {
@@ -321,6 +437,7 @@ export default function App() {
   };
 
   const handleUpdatePassword = async (userId: string, newPassword: string): Promise<boolean> => {
+    markStructuralDirty();
     setState(prev => {
       const updatedUsers = (prev.users || []).map(u => 
         u.id === userId ? { ...u, password: newPassword } : u
@@ -339,6 +456,7 @@ export default function App() {
 
   // Administrator User Management Handlers
   const handleCreateUser = (newUser: Omit<AppUser, 'id' | 'createdAt'>) => {
+    markStructuralDirty();
     const created: AppUser = {
       ...newUser,
       id: `user_${Date.now()}`,
@@ -369,6 +487,7 @@ export default function App() {
   };
 
   const handleUpdateUser = (updatedUser: AppUser) => {
+    markStructuralDirty();
     setState(prev => {
       const users = (prev.users || []).map(u => u.id === updatedUser.id ? updatedUser : u);
       let teachers = [...prev.teachers];
@@ -397,6 +516,7 @@ export default function App() {
   };
 
   const handleDeleteUser = (userId: string) => {
+    markStructuralDirty();
     setState(prev => {
       const users = (prev.users || []).filter(u => u.id !== userId);
       const nextState = { ...prev, users };
@@ -446,7 +566,7 @@ export default function App() {
     value: ScoreValue, 
     targetPeriod?: EvaluationPeriod
   ) => {
-    markLocalUserEdit();
+    markStudentsDirty([studentId]);
     const period = targetPeriod || state.currentPeriod;
     setState(prev => {
       const studentRec = prev.evaluations[studentId] || buildDefaultStudentEvaluation(
@@ -476,7 +596,7 @@ export default function App() {
   };
 
   const handleBulkUpdateStudent = (studentId: string, value: ScoreValue, targetPeriod?: EvaluationPeriod) => {
-    markLocalUserEdit();
+    markStudentsDirty([studentId]);
     const period = targetPeriod || state.currentPeriod;
     setState(prev => {
       const student = prev.students.find(s => s.id === studentId);
@@ -507,8 +627,12 @@ export default function App() {
   };
 
   const handleBulkUpdateIndicator = (indicatorId: string, value: ScoreValue, targetPeriod?: EvaluationPeriod) => {
-    markLocalUserEdit();
     const period = targetPeriod || state.currentPeriod;
+    const idsInSection = state.students
+      .filter(s => s.grade === state.selectedGrade && s.section === state.selectedSection)
+      .map(s => s.id);
+    markStudentsDirty(idsInSection);
+
     setState(prev => {
       const studentsInSection = prev.students.filter(
         s => s.grade === prev.selectedGrade && s.section === prev.selectedSection
@@ -541,7 +665,10 @@ export default function App() {
     if (!confirm(`¿Copiar las calificaciones de ${fromPeriod} hacia el período actual (${state.currentPeriod}) para toda la sección ${state.selectedGrade} ${state.selectedSection}?`)) {
       return;
     }
-    markLocalUserEdit();
+    const idsInSection = state.students
+      .filter(s => s.grade === state.selectedGrade && s.section === state.selectedSection)
+      .map(s => s.id);
+    markStudentsDirty(idsInSection);
 
     setState(prev => {
       const studentsInSection = prev.students.filter(
@@ -587,10 +714,11 @@ export default function App() {
     recommendations: string, 
     targetPeriod?: EvaluationPeriod
   ) => {
-    markLocalUserEdit();
+    markStudentsDirty([studentId]);
     const period = targetPeriod || state.currentPeriod;
     setState(prev => {
-      const studentRec = prev.evaluations[studentId];
+      const student = prev.students.find(s => s.id === studentId);
+      const studentRec = prev.evaluations[studentId] || (student ? buildDefaultStudentEvaluation(student) : null);
       if (!studentRec) return prev;
 
       return {
@@ -623,7 +751,7 @@ export default function App() {
       recommendations: string;
     }>
   ) => {
-    markLocalUserEdit();
+    markStudentsDirty(updates.map(u => u.studentId));
     setState(prev => {
       const nextEvals = { ...prev.evaluations };
       updates.forEach(u => {
@@ -662,10 +790,11 @@ export default function App() {
     },
     targetPeriod?: EvaluationPeriod
   ) => {
-    markLocalUserEdit();
+    markStudentsDirty([studentId]);
     const period = targetPeriod || state.currentPeriod;
     setState(prev => {
-      const studentRec = prev.evaluations[studentId];
+      const student = prev.students.find(s => s.id === studentId);
+      const studentRec = prev.evaluations[studentId] || (student ? buildDefaultStudentEvaluation(student) : null);
       if (!studentRec) return prev;
 
       return {
@@ -688,6 +817,8 @@ export default function App() {
   // Clean all evaluations
   const handleCleanEvaluations = () => {
     if (confirm('¿Limpiar / Reutilizar el sistema? Esta acción borrará todas las calificaciones y observaciones registradas, dejando las listas de estudiantes y maestras intactas para comenzar un nuevo período o año lectivo en limpio.')) {
+      skipPreMergeOnceRef.current = true;
+      markStructuralDirty();
       const cleaned = resetEvaluationsOnly(state);
       setState(cleaned);
       saveStateToStorage(cleaned);
@@ -697,6 +828,8 @@ export default function App() {
 
   // Student CRUD
   const handleAddStudent = (newStudent: Student) => {
+    markStructuralDirty();
+    markStudentsDirty([newStudent.id]);
     setState(prev => ({
       ...prev,
       students: [...prev.students, newStudent],
@@ -708,6 +841,7 @@ export default function App() {
   };
 
   const handleUpdateStudent = (updatedStudent: Student) => {
+    markStructuralDirty();
     setState(prev => ({
       ...prev,
       students: prev.students.map(s => s.id === updatedStudent.id ? updatedStudent : s)
@@ -715,6 +849,8 @@ export default function App() {
   };
 
   const handleDeleteStudent = (studentId: string) => {
+    skipPreMergeOnceRef.current = true;
+    markStructuralDirty();
     setState(prev => {
       const nextEvals = { ...prev.evaluations };
       delete nextEvals[studentId];
@@ -734,6 +870,8 @@ export default function App() {
     newAge?: number,
     options?: { navigateToDestination?: boolean }
   ) => {
+    markStructuralDirty();
+    markStudentsDirty([studentId]);
     setState(prev => {
       const student = prev.students.find(s => s.id === studentId);
       if (!student) return prev;
@@ -759,7 +897,6 @@ export default function App() {
           const periodData = studentRec[p];
           if (!periodData) return;
 
-          // Map old scores by indicator code (e.g. 'SE-1', 'ART-1', 'COM-2')
           const oldCodeMap: Record<string, ScoreValue> = {};
           oldIndicators.forEach(ind => {
             if (periodData.scores[ind.id]) {
@@ -767,7 +904,6 @@ export default function App() {
             }
           });
 
-          // Generate new scores object for targetGrade indicators
           const newScores: Record<string, ScoreValue> = { ...periodData.scores };
           newIndicators.forEach(newInd => {
             if (oldCodeMap[newInd.code]) {
@@ -780,7 +916,6 @@ export default function App() {
           updatedStudentRec[p] = {
             ...periodData,
             scores: newScores,
-            // Observations and attendance preserved 100%!
             observations: {
               strengths: periodData.observations?.strengths || '',
               recommendations: periodData.observations?.recommendations || ''
@@ -813,6 +948,8 @@ export default function App() {
     targetSection: string,
     options?: { navigateToDestination?: boolean }
   ) => {
+    markStructuralDirty();
+    markStudentsDirty(studentIds);
     setState(prev => {
       let nextStudents = [...prev.students];
       let nextEvaluations = { ...prev.evaluations };
@@ -882,6 +1019,8 @@ export default function App() {
   };
 
   const handleResetData = () => {
+    skipPreMergeOnceRef.current = true;
+    markStructuralDirty();
     const fresh = createFreshState();
     setState(fresh);
     saveStateToStorage(fresh);
@@ -889,7 +1028,8 @@ export default function App() {
   };
 
   const handleImportJson = (importedState: AppState) => {
-    markLocalUserEdit();
+    skipPreMergeOnceRef.current = true;
+    markStructuralDirty();
     setState(importedState);
     saveStateToStorage(importedState);
   };
@@ -899,9 +1039,13 @@ export default function App() {
     grade: GradeLevel,
     section: string
   ) => {
-    markLocalUserEdit();
+    const sectionStudentIds = state.students
+      .filter(s => s.grade === grade && s.section === section)
+      .map(s => s.id);
+    markStudentsDirty(sectionStudentIds);
+
     setState(prev => {
-      const sectionStudentIds = new Set(
+      const idSet = new Set(
         prev.students
           .filter(s => s.grade === grade && s.section === section)
           .map(s => s.id)
@@ -909,7 +1053,7 @@ export default function App() {
 
       const nextEvaluations = { ...prev.evaluations };
       Object.entries(imported.evaluations || {}).forEach(([studentId, rec]) => {
-        if (sectionStudentIds.has(studentId) && rec) {
+        if (idSet.has(studentId) && rec) {
           nextEvaluations[studentId] = rec;
         }
       });
@@ -1149,7 +1293,10 @@ export default function App() {
         currentUser={currentUser}
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        onSaveSchoolInfo={(info) => setState(prev => ({ ...prev, schoolInfo: info }))}
+        onSaveSchoolInfo={(info) => {
+          markStructuralDirty();
+          setState(prev => ({ ...prev, schoolInfo: info }));
+        }}
         onSaveSupabaseConfig={(config) => setState(prev => ({ ...prev, supabaseConfig: config }))}
         onResetData={handleResetData}
         onImportJson={handleImportJson}

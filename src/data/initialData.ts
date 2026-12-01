@@ -261,7 +261,7 @@ export function buildDefaultStudentEvaluation(student: Student): StudentEvaluati
         ausenciasInjustificadas: 0
       },
       isCompleted: false,
-      updatedAt: new Date().toISOString()
+      updatedAt: ''
     },
     P2: {
       scores: p2Scores,
@@ -276,7 +276,7 @@ export function buildDefaultStudentEvaluation(student: Student): StudentEvaluati
         ausenciasInjustificadas: 0
       },
       isCompleted: false,
-      updatedAt: new Date().toISOString()
+      updatedAt: ''
     },
     P3: {
       scores: p3Scores,
@@ -291,7 +291,7 @@ export function buildDefaultStudentEvaluation(student: Student): StudentEvaluati
         ausenciasInjustificadas: 0
       },
       isCompleted: false,
-      updatedAt: new Date().toISOString()
+      updatedAt: ''
     }
   };
 }

@@ -7,6 +7,7 @@ import {
 } from '../types';
 import { DOMAINS, getIndicatorsByGrade } from '../data/minerdCurriculum';
 import { computeSectionPeriodMetrics, SectionPeriodMetrics } from './evaluationProgress';
+import { getAllActiveClassrooms, getAvailableGrades } from './classroomUtils';
 
 export type InterventionPriority = 'Alta' | 'Media' | 'Esperado';
 export type DomainDiagnosisStatus = 'Consolidado' | 'En desarrollo' | 'Prioritario' | 'Sin datos';
@@ -212,7 +213,27 @@ const DOMAIN_STRATEGIES: Record<string, string> = {
     'Fortalecer la lectura diaria en voz alta con preguntas inferenciales, rincón de biblioteca, rimas, conciencia fonológica lúdica, narración secuencial de cuentos y reconocimiento significativo del nombre propio.'
 };
 
-const STANDARD_GRADES: GradeLevel[] = ['Prekínder', 'Kínder', 'Preprimario'];
+function resolveTeacherNameForSection(
+  state: AppState,
+  grade: GradeLevel,
+  section: string
+): string {
+  const normSec = section.trim().toUpperCase();
+  const teacher = state.teachers.find(
+    t => t.grade === grade && t.section.trim().toUpperCase() === normSec
+  );
+  if (teacher?.name) return teacher.name;
+
+  const userTeacher = (state.users || []).find(
+    u =>
+      u.role === 'docente' &&
+      ((u.grade === grade && u.section?.trim().toUpperCase() === normSec) ||
+        (u.extraClassrooms || []).some(
+          c => c.grade === grade && c.section.trim().toUpperCase() === normSec
+        ))
+  );
+  return userTeacher?.name || 'Docente sin asignar';
+}
 
 function getPreviousPeriod(period: EvaluationPeriod): EvaluationPeriod | null {
   if (period === 'P2') return 'P1';
@@ -618,12 +639,12 @@ export function buildSectionAnalyticalReport(
   section: string,
   period: EvaluationPeriod
 ): SectionAnalyticalReportData {
+  const normSec = section.trim().toUpperCase();
   const sectionStudents = state.students
-    .filter(s => s.grade === grade && s.section === section)
+    .filter(s => s.grade === grade && s.section.trim().toUpperCase() === normSec)
     .sort((a, b) => a.fullName.localeCompare(b.fullName));
 
-  const teacher = state.teachers.find(t => t.grade === grade && t.section === section);
-  const teacherName = teacher?.name || 'Docente sin asignar';
+  const teacherName = resolveTeacherNameForSection(state, grade, normSec);
 
   const p1Data = buildSectionSnapshot(state, sectionStudents, grade, 'P1', teacherName);
   const p2Data = buildSectionSnapshot(state, sectionStudents, grade, 'P2', teacherName);
@@ -769,7 +790,7 @@ function buildSchoolSnapshot(
   classroomRows: ClassroomComparisonRow[];
   allInterventions: StudentInterventionItem[];
 } {
-  const sections: string[] = ['A', 'B', 'C'];
+  const activeClassrooms = getAllActiveClassrooms(state);
   const classroomRows: ClassroomComparisonRow[] = [];
   const allInterventions: StudentInterventionItem[] = [];
 
@@ -788,76 +809,73 @@ function buildSchoolSnapshot(
   let sumWorkedIndicators = 0;
   let sumTotalCurriculum = 0;
 
-  STANDARD_GRADES.forEach(grade => {
-    sections.forEach(sec => {
-      const students = state.students
-        .filter(s => s.grade === grade && s.section === sec)
-        .sort((a, b) => a.fullName.localeCompare(b.fullName));
-      if (students.length === 0) return;
+  activeClassrooms.forEach(({ grade, section: sec }) => {
+    const students = state.students
+      .filter(s => s.grade === grade && s.section.trim().toUpperCase() === sec)
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
+    if (students.length === 0) return;
 
-      const teacher = state.teachers.find(t => t.grade === grade && t.section === sec);
-      const teacherName = teacher?.name || 'Docente sin asignar';
+    const teacherName = resolveTeacherNameForSection(state, grade, sec);
 
-      const { metrics, snapshot, interventions } = buildSectionSnapshot(
-        state,
-        students,
-        grade,
-        period,
-        teacherName
-      );
+    const { metrics, snapshot, interventions } = buildSectionSnapshot(
+      state,
+      students,
+      grade,
+      period,
+      teacherName
+    );
 
-      totalExpectedScores += metrics.totalExpectedScores;
-      totalCappedFilled += metrics.cappedFilledScores;
-      totalFilled += metrics.filledScores;
-      totalCountL += metrics.countL;
-      totalCountEP += metrics.countEP;
-      totalCountI += metrics.countI;
-      totalEvaluated += metrics.evaluatedCount;
-      totalReadyBulletins += metrics.readyBulletinsCount;
-      totalObsComplete += metrics.observationsCompleteCount;
-      sumWorkedIndicators += metrics.workedIndicatorsCount;
-      sumTotalCurriculum += metrics.totalCurriculumIndicators;
+    totalExpectedScores += metrics.totalExpectedScores;
+    totalCappedFilled += metrics.cappedFilledScores;
+    totalFilled += metrics.filledScores;
+    totalCountL += metrics.countL;
+    totalCountEP += metrics.countEP;
+    totalCountI += metrics.countI;
+    totalEvaluated += metrics.evaluatedCount;
+    totalReadyBulletins += metrics.readyBulletinsCount;
+    totalObsComplete += metrics.observationsCompleteCount;
+    sumWorkedIndicators += metrics.workedIndicatorsCount;
+    sumTotalCurriculum += metrics.totalCurriculumIndicators;
 
-      if (metrics.hasStartedSection) {
-        students.forEach(st => {
-          const att = state.evaluations[st.id]?.[period]?.attendance;
-          if (att && att.diasLaborados > 0) {
-            totalPresent += att.presentes;
-            totalDays += att.diasLaborados;
-            attendanceRecordedCount++;
-          }
-        });
-      }
-
-      let status: SectionExecutionStatus = 'Sin iniciar';
-      if (metrics.filledScores === 0) status = 'Sin iniciar';
-      else if (metrics.progressPercent >= 95 && metrics.readyBulletinsCount === students.length) status = 'Completada';
-      else if (metrics.progressPercent >= 75) status = 'Al día';
-      else if (metrics.progressPercent >= 50) status = 'En seguimiento';
-      else status = 'Rezagada';
-
-      classroomRows.push({
-        grade,
-        section: sec,
-        teacherName,
-        studentsCount: students.length,
-        workedIndicatorsCount: metrics.workedIndicatorsCount,
-        totalCurriculumIndicators: metrics.totalCurriculumIndicators,
-        progressPercent: metrics.progressPercent,
-        evaluatedCount: metrics.evaluatedCount,
-        readyBulletinsCount: metrics.readyBulletinsCount,
-        observationsCompleteCount: metrics.observationsCompleteCount,
-        percentL: metrics.percentL,
-        percentEP: metrics.percentEP,
-        percentI: metrics.percentI,
-        attendanceAvg: snapshot.attendanceAvg,
-        highPriorityCount: snapshot.highPriorityCount,
-        mediumPriorityCount: snapshot.mediumPriorityCount,
-        status
+    if (metrics.hasStartedSection) {
+      students.forEach(st => {
+        const att = state.evaluations[st.id]?.[period]?.attendance;
+        if (att && att.diasLaborados > 0) {
+          totalPresent += att.presentes;
+          totalDays += att.diasLaborados;
+          attendanceRecordedCount++;
+        }
       });
+    }
 
-      allInterventions.push(...interventions);
+    let status: SectionExecutionStatus = 'Sin iniciar';
+    if (metrics.filledScores === 0) status = 'Sin iniciar';
+    else if (metrics.progressPercent >= 95 && metrics.readyBulletinsCount === students.length) status = 'Completada';
+    else if (metrics.progressPercent >= 75) status = 'Al día';
+    else if (metrics.progressPercent >= 50) status = 'En seguimiento';
+    else status = 'Rezagada';
+
+    classroomRows.push({
+      grade,
+      section: sec,
+      teacherName,
+      studentsCount: students.length,
+      workedIndicatorsCount: metrics.workedIndicatorsCount,
+      totalCurriculumIndicators: metrics.totalCurriculumIndicators,
+      progressPercent: metrics.progressPercent,
+      evaluatedCount: metrics.evaluatedCount,
+      readyBulletinsCount: metrics.readyBulletinsCount,
+      observationsCompleteCount: metrics.observationsCompleteCount,
+      percentL: metrics.percentL,
+      percentEP: metrics.percentEP,
+      percentI: metrics.percentI,
+      attendanceAvg: snapshot.attendanceAvg,
+      highPriorityCount: snapshot.highPriorityCount,
+      mediumPriorityCount: snapshot.mediumPriorityCount,
+      status
     });
+
+    allInterventions.push(...interventions);
   });
 
   const progressPercent =
@@ -923,8 +941,10 @@ export function buildGeneralLevelAnalyticalReport(
   const activeData = period === 'P1' ? p1Data : period === 'P2' ? p2Data : p3Data;
   const delta = computeDelta(activeData.snapshot, longitudinal, period);
 
+  const reportGrades = getAvailableGrades(state);
+
   // Grade-level comparative summaries
-  const gradeSummaries: GradeSummaryRow[] = STANDARD_GRADES.map(grade => {
+  const gradeSummaries: GradeSummaryRow[] = reportGrades.map(grade => {
     const rows = activeData.classroomRows.filter(r => r.grade === grade);
     const p1Rows = p1Data.classroomRows.filter(r => r.grade === grade);
     const p2Rows = p2Data.classroomRows.filter(r => r.grade === grade);
@@ -1012,7 +1032,7 @@ export function buildGeneralLevelAnalyticalReport(
     'Párvulo III': [] as IndicatorAnalyticsItem[]
   } as Record<GradeLevel, IndicatorAnalyticsItem[]>;
 
-  STANDARD_GRADES.forEach(grade => {
+  reportGrades.forEach(grade => {
     const gradeStudents = state.students.filter(s => s.grade === grade);
     criticalIndicatorsByGrade[grade] = buildIndicatorAnalytics(state, gradeStudents, grade, period)
       .filter(i => i.countI > 0 || i.countEP > 0)

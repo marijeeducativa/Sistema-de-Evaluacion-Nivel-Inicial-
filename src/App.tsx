@@ -47,6 +47,12 @@ import { UserManagerModal } from './components/UserManagerModal';
 import { BulkObservationsModal } from './components/BulkObservationsModal';
 import { AnalyticalReportsView } from './components/AnalyticalReportsView';
 import { getIndicatorsByGrade } from './data/minerdCurriculum';
+import {
+  getAvailableSectionsForGrade,
+  getTeacherActiveClassroom,
+  getUserAssignedClassrooms,
+  userHasAccessToClassroom
+} from './utils/classroomUtils';
 
 export default function App() {
   const [state, setState] = useState<AppState>(getInitialState);
@@ -119,21 +125,33 @@ export default function App() {
     hasPendingLocalSyncRef.current = true;
   }, []);
 
-  // Enforce teacher classroom lock on currentUser change
+  // Enforce teacher classroom lock on currentUser change (supports multi-classroom assignments)
   useEffect(() => {
-    if (currentUser?.role === 'docente' && currentUser.grade && currentUser.section) {
-      setState(prev => {
-        if (prev.selectedGrade !== currentUser.grade || prev.selectedSection !== currentUser.section) {
-          return {
-            ...prev,
-            selectedGrade: currentUser.grade!,
-            selectedSection: currentUser.section!
-          };
-        }
-        return prev;
-      });
+    if (currentUser?.role === 'docente') {
+      const assigned = getUserAssignedClassrooms(currentUser);
+      if (assigned.length > 0) {
+        setState(prev => {
+          if (!userHasAccessToClassroom(currentUser, prev.selectedGrade, prev.selectedSection)) {
+            return {
+              ...prev,
+              selectedGrade: assigned[0].grade,
+              selectedSection: assigned[0].section
+            };
+          }
+          return prev;
+        });
+      }
     }
   }, [currentUser]);
+
+  // Keep logged-in currentUser synced when users list updates from cloud
+  useEffect(() => {
+    if (!currentUser || hasStructuralEditsRef.current) return;
+    const updated = (state.users || []).find(u => u.id === currentUser.id);
+    if (updated && JSON.stringify(updated) !== JSON.stringify(currentUser)) {
+      setCurrentUser(updated);
+    }
+  }, [state.users, currentUser]);
 
   // 1. Pull latest state from Supabase & merge safely without triggering redundant push-back
   const pullLatestCloudState = useCallback(async (showSpinner: boolean = false) => {
@@ -165,12 +183,21 @@ export default function App() {
 
           const activeUser = currentUserRef.current;
           const isDocente = activeUser?.role === 'docente';
-          const targetGrade = (isDocente && activeUser?.grade)
-            ? activeUser.grade
+          const syncedUsers = hasStructuralEditsRef.current
+            ? prev.users
+            : ((res.data!.users && res.data!.users.length > 0) ? res.data!.users : prev.users);
+          const refreshedActiveUser = isDocente
+            ? (syncedUsers?.find(u => u.id === activeUser?.id) || activeUser)
+            : activeUser;
+          const activeDocenteClassroom = isDocente
+            ? getTeacherActiveClassroom(refreshedActiveUser, prev.selectedGrade, prev.selectedSection)
+            : null;
+          const targetGrade = activeDocenteClassroom
+            ? activeDocenteClassroom.grade
             : (prev.selectedGrade || res.data!.selectedGrade || 'Preprimario');
 
-          const targetSection = (isDocente && activeUser?.section)
-            ? activeUser.section
+          const targetSection = activeDocenteClassroom
+            ? activeDocenteClassroom.section
             : (prev.selectedSection || res.data!.selectedSection || 'A');
 
           const mergedState: AppState = {
@@ -276,11 +303,14 @@ export default function App() {
               prev.evaluations || {},
               dirtyStudentIdsRef.current
             );
+            const activeDocenteClassroom = isDocente
+              ? getTeacherActiveClassroom(activeUser, prev.selectedGrade, prev.selectedSection)
+              : null;
             const next: AppState = {
               ...res.mergedState!,
               evaluations: mergedEvaluations,
-              selectedGrade: isDocente && activeUser?.grade ? activeUser.grade : prev.selectedGrade,
-              selectedSection: isDocente && activeUser?.section ? activeUser.section : prev.selectedSection
+              selectedGrade: activeDocenteClassroom ? activeDocenteClassroom.grade : prev.selectedGrade,
+              selectedSection: activeDocenteClassroom ? activeDocenteClassroom.section : prev.selectedSection
             };
             saveStateToStorage(next, false);
             return next;
@@ -455,6 +485,49 @@ export default function App() {
   };
 
   // Administrator User Management Handlers
+  const syncTeachersForDocente = (
+    teachers: AppState['teachers'],
+    user: AppUser,
+    previousName?: string
+  ): AppState['teachers'] => {
+    const assigned = getUserAssignedClassrooms(user);
+    const prevLower = previousName?.trim().toLowerCase();
+    const currLower = user.name.trim().toLowerCase();
+
+    // Remove stale teacher entries belonging to this teacher if they are no longer assigned
+    const filtered = teachers.filter(t => {
+      const tLower = t.name.trim().toLowerCase();
+      const belongsToUser = tLower === currLower || (prevLower ? tLower === prevLower : false);
+      if (!belongsToUser) return true;
+      return assigned.some(c => c.grade === t.grade && c.section.toUpperCase() === t.section.toUpperCase());
+    });
+
+    // Ensure every assigned classroom has a Teacher record with this teacher's info
+    const result = [...filtered];
+    assigned.forEach((c, idx) => {
+      const existingIdx = result.findIndex(
+        t => t.grade === c.grade && t.section.toUpperCase() === c.section.toUpperCase() && t.name.trim().toLowerCase() === currLower
+      );
+      if (existingIdx >= 0) {
+        result[existingIdx] = {
+          ...result[existingIdx],
+          name: user.name,
+          phone: user.phone || result[existingIdx].phone
+        };
+      } else {
+        result.push({
+          id: `t_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          name: user.name,
+          grade: c.grade,
+          section: c.section,
+          phone: user.phone
+        });
+      }
+    });
+
+    return result;
+  };
+
   const handleCreateUser = (newUser: Omit<AppUser, 'id' | 'createdAt'>) => {
     markStructuralDirty();
     const created: AppUser = {
@@ -465,20 +538,9 @@ export default function App() {
 
     setState(prev => {
       const users = [...(prev.users || []), created];
-      let teachers = [...prev.teachers];
-
-      if (created.role === 'docente' && created.grade && created.section) {
-        const exists = teachers.some(t => t.grade === created.grade && t.section === created.section);
-        if (!exists) {
-          teachers.push({
-            id: `t_${Date.now()}`,
-            name: created.name,
-            grade: created.grade,
-            section: created.section,
-            phone: created.phone
-          });
-        }
-      }
+      const teachers = created.role === 'docente'
+        ? syncTeachersForDocente(prev.teachers, created)
+        : prev.teachers;
 
       const nextState = { ...prev, users, teachers };
       saveStateToStorage(nextState);
@@ -489,21 +551,11 @@ export default function App() {
   const handleUpdateUser = (updatedUser: AppUser) => {
     markStructuralDirty();
     setState(prev => {
+      const previousUser = (prev.users || []).find(u => u.id === updatedUser.id);
       const users = (prev.users || []).map(u => u.id === updatedUser.id ? updatedUser : u);
-      let teachers = [...prev.teachers];
-
-      if (updatedUser.role === 'docente' && updatedUser.grade && updatedUser.section) {
-        const idx = teachers.findIndex(t => t.name.toLowerCase() === updatedUser.name.toLowerCase() || (t.grade === updatedUser.grade && t.section === updatedUser.section));
-        if (idx >= 0) {
-          teachers[idx] = {
-            ...teachers[idx],
-            name: updatedUser.name,
-            grade: updatedUser.grade,
-            section: updatedUser.section,
-            phone: updatedUser.phone
-          };
-        }
-      }
+      const teachers = updatedUser.role === 'docente'
+        ? syncTeachersForDocente(prev.teachers, updatedUser, previousUser?.name)
+        : prev.teachers;
 
       const nextState = { ...prev, users, teachers };
       saveStateToStorage(nextState);
@@ -525,15 +577,117 @@ export default function App() {
     });
   };
 
-  // Section & Grade navigation (Strictly locked if current user is a docente)
+  // Create a new Grade/Section and optionally assign it to an existing docente (supporting multi-classroom teachers)
+  const handleCreateSection = (
+    grade: GradeLevel,
+    section: string,
+    teacherUserId?: string,
+    teacherNameOverride?: string
+  ) => {
+    const cleanSection = section.trim().toUpperCase();
+    if (!cleanSection) return;
+
+    markStructuralDirty();
+    let updatedLoggedInUser: AppUser | null = null;
+
+    setState(prev => {
+      let nextUsers = [...(prev.users || [])];
+      let nextTeachers = [...prev.teachers];
+
+      const selectedUser = teacherUserId ? nextUsers.find(u => u.id === teacherUserId) : undefined;
+      const teacherName = selectedUser?.name || teacherNameOverride?.trim() || '';
+      const teacherPhone = selectedUser?.phone;
+
+      if (selectedUser && selectedUser.role === 'docente') {
+        const alreadyAssigned = userHasAccessToClassroom(selectedUser, grade, cleanSection);
+        if (!alreadyAssigned) {
+          const updatedUser: AppUser = selectedUser.grade && selectedUser.section
+            ? {
+                ...selectedUser,
+                extraClassrooms: [
+                  ...(selectedUser.extraClassrooms || []),
+                  { grade, section: cleanSection }
+                ]
+              }
+            : {
+                ...selectedUser,
+                grade,
+                section: cleanSection
+              };
+          nextUsers = nextUsers.map(u => u.id === selectedUser.id ? updatedUser : u);
+          if (currentUser && currentUser.id === updatedUser.id) {
+            updatedLoggedInUser = updatedUser;
+          }
+        }
+      }
+
+      if (teacherName) {
+        const existingTeacherIdx = nextTeachers.findIndex(
+          t => t.grade === grade && t.section.toUpperCase() === cleanSection
+        );
+        if (existingTeacherIdx >= 0) {
+          nextTeachers[existingTeacherIdx] = {
+            ...nextTeachers[existingTeacherIdx],
+            name: teacherName,
+            phone: teacherPhone || nextTeachers[existingTeacherIdx].phone
+          };
+        } else {
+          nextTeachers.push({
+            id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: teacherName,
+            grade,
+            section: cleanSection,
+            phone: teacherPhone
+          });
+        }
+      }
+
+      const nextState: AppState = {
+        ...prev,
+        users: nextUsers,
+        teachers: nextTeachers,
+        selectedGrade: grade,
+        selectedSection: cleanSection
+      };
+      saveStateToStorage(nextState);
+      return nextState;
+    });
+
+    if (updatedLoggedInUser) {
+      setCurrentUser(updatedLoggedInUser);
+    }
+  };
+
+  // Section & Grade navigation (Strictly locked to assigned classrooms if current user is a docente)
+  const handleSelectClassroom = (grade: GradeLevel, section: string) => {
+    const cleanSection = section.trim().toUpperCase();
+    if (currentUser?.role === 'docente' && !userHasAccessToClassroom(currentUser, grade, cleanSection)) {
+      return;
+    }
+    setState(prev => ({
+      ...prev,
+      selectedGrade: grade,
+      selectedSection: cleanSection
+    }));
+  };
+
   const handleGradeChange = (grade: GradeLevel) => {
     if (currentUser?.role === 'docente') {
-      return; // Cannot switch to another teacher's grade
+      const assignedForGrade = getUserAssignedClassrooms(currentUser).filter(c => c.grade === grade);
+      if (assignedForGrade.length === 0) return;
+      const matchingSection = assignedForGrade.find(c => c.section === state.selectedSection)?.section || assignedForGrade[0].section;
+      setState(prev => ({
+        ...prev,
+        selectedGrade: grade,
+        selectedSection: matchingSection
+      }));
+      return;
     }
-    const availableSections = Array.from(
-      new Set(state.students.filter(s => s.grade === grade).map(s => s.section))
-    ).sort();
-    const newSection = availableSections.includes(state.selectedSection) ? state.selectedSection : (availableSections[0] || 'A');
+
+    const availableSections = getAvailableSectionsForGrade(state, grade);
+    const newSection = availableSections.includes(state.selectedSection)
+      ? state.selectedSection
+      : (availableSections[0] || 'A');
 
     setState(prev => ({
       ...prev,
@@ -543,12 +697,13 @@ export default function App() {
   };
 
   const handleSectionChange = (section: string) => {
-    if (currentUser?.role === 'docente') {
-      return; // Cannot switch to another teacher's section
+    const cleanSection = section.trim().toUpperCase();
+    if (currentUser?.role === 'docente' && !userHasAccessToClassroom(currentUser, state.selectedGrade, cleanSection)) {
+      return;
     }
     setState(prev => ({
       ...prev,
-      selectedSection: section
+      selectedSection: cleanSection
     }));
   };
 
@@ -1089,6 +1244,7 @@ export default function App() {
         setActiveTab={setActiveTab}
         onGradeChange={handleGradeChange}
         onSectionChange={handleSectionChange}
+        onSelectClassroom={handleSelectClassroom}
         onPeriodChange={handlePeriodChange}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenStudentManager={() => setIsStudentManagerOpen(true)}
@@ -1096,7 +1252,10 @@ export default function App() {
         onOpenUserManager={() => setIsUserManagerOpen(true)}
         onOpenProfile={() => setIsProfileOpen(true)}
         onLogout={handleLogout}
-        onExportExcel={() => exportSectionSheetToExcel(state, state.selectedGrade, state.selectedSection, state.currentPeriod)}
+        onExportExcel={() => {
+          const active = getTeacherActiveClassroom(currentUser, state.selectedGrade, state.selectedSection);
+          exportSectionSheetToExcel(state, active.grade, active.section, state.currentPeriod);
+        }}
         onPrintBulletin={() => window.print()}
         onCleanEvaluations={handleCleanEvaluations}
         onOpenMoveStudent={() => {
@@ -1117,6 +1276,7 @@ export default function App() {
           <TeacherDashboard
             state={state}
             currentUser={currentUser}
+            onSelectClassroom={handleSelectClassroom}
             onNavigateToMatrix={() => setActiveTab('matrix')}
             onNavigateToObservations={() => setActiveTab('observations')}
             onNavigateToBulletin={(id) => {
@@ -1129,9 +1289,8 @@ export default function App() {
             }}
             onOpenBackup={() => setIsSettingsOpen(true)}
             onExportExcel={() => {
-              const grade = currentUser.grade || state.selectedGrade;
-              const section = currentUser.section || state.selectedSection;
-              exportSectionSheetToExcel(state, grade, section, state.currentPeriod);
+              const active = getTeacherActiveClassroom(currentUser, state.selectedGrade, state.selectedSection);
+              exportSectionSheetToExcel(state, active.grade, active.section, state.currentPeriod);
             }}
           />
         )}
@@ -1141,21 +1300,18 @@ export default function App() {
           <SectionPortalLanding
             state={state}
             onEnterSection={(grade, sec) => {
-              handleGradeChange(grade);
-              handleSectionChange(sec);
+              handleSelectClassroom(grade, sec);
               setActiveTab('matrix');
             }}
             onPrintSectionBulletins={(grade, sec) => {
-              handleGradeChange(grade);
-              handleSectionChange(sec);
+              handleSelectClassroom(grade, sec);
               setActiveTab('bulletin');
             }}
             onExportSectionExcel={(grade, sec) => {
               exportSectionSheetToExcel(state, grade, sec, state.currentPeriod);
             }}
             onOpenObservations={(grade, sec) => {
-              handleGradeChange(grade);
-              handleSectionChange(sec);
+              handleSelectClassroom(grade, sec);
               setActiveTab('observations');
             }}
           />
@@ -1219,8 +1375,7 @@ export default function App() {
           <Dashboard
             state={state}
             onSelectSection={(grade, sec) => {
-              handleGradeChange(grade);
-              handleSectionChange(sec);
+              handleSelectClassroom(grade, sec);
               setActiveTab('matrix');
             }}
             onNavigateToMatrix={() => setActiveTab('matrix')}
@@ -1241,6 +1396,7 @@ export default function App() {
             initialMode={reportInitialMode}
             onGradeChange={handleGradeChange}
             onSectionChange={handleSectionChange}
+            onSelectClassroom={handleSelectClassroom}
             onPeriodChange={handlePeriodChange}
           />
         )}
@@ -1250,8 +1406,7 @@ export default function App() {
           <StudentListView
             state={state}
             onSelectStudent={(student) => {
-              handleGradeChange(student.grade);
-              handleSectionChange(student.section);
+              handleSelectClassroom(student.grade, student.section);
               setTargetStudentForDetails(student.id);
               setActiveTab('matrix');
             }}
@@ -1310,8 +1465,10 @@ export default function App() {
         onAddStudent={handleAddStudent}
         onUpdateStudent={handleUpdateStudent}
         onDeleteStudent={handleDeleteStudent}
+        onSelectClassroom={handleSelectClassroom}
+        onCreateSection={handleCreateSection}
         onOpenMoveStudent={(studentId) => {
-          setMoveStudentTargetId(studentId);
+          setMoveStudentTargetId(studentId || undefined);
           setIsMoveModalOpen(true);
         }}
       />
@@ -1321,8 +1478,7 @@ export default function App() {
         isOpen={isTeacherAccessOpen}
         onClose={() => setIsTeacherAccessOpen(false)}
         onSelectTeacherSection={(grade, sec) => {
-          handleGradeChange(grade);
-          handleSectionChange(sec);
+          handleSelectClassroom(grade, sec);
           setActiveTab('matrix');
         }}
       />

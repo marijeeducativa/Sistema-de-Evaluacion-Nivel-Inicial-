@@ -16,6 +16,13 @@ import {
 } from '../utils/analyticalReportData';
 import { downloadAnalyticalReportPDF } from '../services/pdfExport';
 import {
+  getAvailableGrades,
+  getAvailableSectionsForGrade,
+  getGradeLabelWithAge,
+  getTeacherActiveClassroom,
+  getUserAssignedClassrooms
+} from '../utils/classroomUtils';
+import {
   FileDown,
   Loader2,
   Building2,
@@ -33,6 +40,7 @@ interface AnalyticalReportsViewProps {
   initialMode?: 'section' | 'general';
   onGradeChange: (grade: GradeLevel) => void;
   onSectionChange: (section: string) => void;
+  onSelectClassroom?: (grade: GradeLevel, section: string) => void;
   onPeriodChange: (period: EvaluationPeriod) => void;
 }
 
@@ -136,6 +144,7 @@ export const AnalyticalReportsView: React.FC<AnalyticalReportsViewProps> = ({
   initialMode,
   onGradeChange,
   onSectionChange,
+  onSelectClassroom,
   onPeriodChange
 }) => {
   const isDocente = currentUser.role === 'docente';
@@ -146,20 +155,19 @@ export const AnalyticalReportsView: React.FC<AnalyticalReportsViewProps> = ({
     return initialMode || 'general';
   });
 
-  // Ensure docente always stays locked to section mode and her assigned classroom
+  // Ensure docente always stays locked to section mode and her assigned classroom(s)
   const effectiveMode: 'section' | 'general' = canViewGeneral ? reportMode : 'section';
-  const activeGrade: GradeLevel =
-    isDocente && currentUser.grade ? currentUser.grade : state.selectedGrade;
-  const activeSection: string =
-    isDocente && currentUser.section ? currentUser.section : state.selectedSection;
+  const assignedClassrooms = useMemo(() => getUserAssignedClassrooms(currentUser), [currentUser]);
+  const activeClassroom = getTeacherActiveClassroom(currentUser, state.selectedGrade, state.selectedSection);
+  const activeGrade: GradeLevel = activeClassroom.grade;
+  const activeSection: string = activeClassroom.section;
   const activePeriod = state.currentPeriod;
 
-  const availableSections = useMemo(() => {
-    const secs = Array.from(
-      new Set(state.students.filter(s => s.grade === activeGrade).map(s => s.section))
-    ).sort();
-    return secs.length > 0 ? secs : ['A'];
-  }, [state.students, activeGrade]);
+  const availableGrades = useMemo(() => getAvailableGrades(state), [state]);
+  const availableSections = useMemo(
+    () => getAvailableSectionsForGrade(state, activeGrade),
+    [state, activeGrade]
+  );
 
   const sectionReport = useMemo(() => {
     return buildSectionAnalyticalReport(state, activeGrade, activeSection, activePeriod);
@@ -183,7 +191,7 @@ export const AnalyticalReportsView: React.FC<AnalyticalReportsViewProps> = ({
       const baseName =
         effectiveMode === 'general'
           ? `Reporte_Analitico_General_Nivel_Inicial_${activePeriod}_${state.schoolInfo.academicYear}`
-          : `Reporte_Analitico_${activeGrade}_Sec_${activeSection}_${activePeriod}_${state.schoolInfo.academicYear}`;
+          : `Reporte_Analitico_${activeGrade.replace(/\s+/g, '_')}_Sec_${activeSection}_${activePeriod}_${state.schoolInfo.academicYear}`;
 
       await downloadAnalyticalReportPDF(baseName, reportViewportRef.current, progress => {
         setPdfProgress(progress);
@@ -773,7 +781,7 @@ export const AnalyticalReportsView: React.FC<AnalyticalReportsViewProps> = ({
       totalPages
     };
 
-    const gradesList: GradeLevel[] = ['Prekínder', 'Kínder', 'Preprimario'];
+    const gradesList: GradeLevel[] = g.gradeSummaries.map(gs => gs.grade);
 
     const pages: React.ReactNode[] = [];
 
@@ -1222,12 +1230,38 @@ export const AnalyticalReportsView: React.FC<AnalyticalReportsViewProps> = ({
             {/* Classroom Selector (only when in Section Mode) */}
             {effectiveMode === 'section' && (
               isDocente ? (
-                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 font-bold">
-                  <Lock className="w-3.5 h-3.5 text-blue-600" />
-                  <span>
-                    Sección Asignada: {activeGrade} &quot;{activeSection}&quot;
-                  </span>
-                </div>
+                assignedClassrooms.length > 1 ? (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 font-bold">
+                    <Lock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <span className="text-[11px] text-blue-700">Mis Aulas:</span>
+                    <select
+                      value={`${activeGrade}|||${activeSection}`}
+                      onChange={e => {
+                        const [g, s] = e.target.value.split('|||');
+                        if (onSelectClassroom) {
+                          onSelectClassroom(g as GradeLevel, s);
+                        } else {
+                          onGradeChange(g as GradeLevel);
+                          onSectionChange(s);
+                        }
+                      }}
+                      className="bg-white px-2 py-0.5 rounded border border-blue-300 font-bold text-blue-900 text-xs"
+                    >
+                      {assignedClassrooms.map(c => (
+                        <option key={`${c.grade}-${c.section}`} value={`${c.grade}|||${c.section}`}>
+                          {c.grade} &quot;{c.section}&quot;
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 font-bold">
+                    <Lock className="w-3.5 h-3.5 text-blue-600" />
+                    <span>
+                      Sección Asignada: {activeGrade} &quot;{activeSection}&quot;
+                    </span>
+                  </div>
+                )
               ) : (
                 <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg border border-slate-200">
                   <span className="text-slate-500 font-bold px-1.5 text-[11px]">Sección:</span>
@@ -1236,9 +1270,11 @@ export const AnalyticalReportsView: React.FC<AnalyticalReportsViewProps> = ({
                     onChange={e => onGradeChange(e.target.value as GradeLevel)}
                     className="bg-white px-2.5 py-1 rounded-md border border-slate-300 font-bold text-slate-800 text-xs"
                   >
-                    <option value="Prekínder">Prekínder (3a)</option>
-                    <option value="Kínder">Kínder (4a)</option>
-                    <option value="Preprimario">Preprimario (5a)</option>
+                    {availableGrades.map(g => (
+                      <option key={g} value={g}>
+                        {getGradeLabelWithAge(g)}
+                      </option>
+                    ))}
                   </select>
                   <select
                     value={activeSection}

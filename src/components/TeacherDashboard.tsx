@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { AppState, AppUser } from '../types';
+import { AppState, AppUser, GradeLevel } from '../types';
 import { computeSectionPeriodMetrics } from '../utils/evaluationProgress';
+import { getTeacherActiveClassroom, getUserAssignedClassrooms } from '../utils/classroomUtils';
 import { 
   Sparkles, 
   AlertTriangle, 
@@ -27,6 +28,7 @@ import {
 interface TeacherDashboardProps {
   state: AppState;
   currentUser: AppUser;
+  onSelectClassroom?: (grade: GradeLevel, section: string) => void;
   onNavigateToMatrix: () => void;
   onNavigateToObservations: () => void;
   onNavigateToBulletin: (studentId?: string) => void;
@@ -38,6 +40,7 @@ interface TeacherDashboardProps {
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   state,
   currentUser,
+  onSelectClassroom,
   onNavigateToMatrix,
   onNavigateToObservations,
   onNavigateToBulletin,
@@ -46,8 +49,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   onExportExcel
 }) => {
   const currentPeriod = state.currentPeriod;
-  const grade = currentUser.grade || state.selectedGrade;
-  const section = currentUser.section || state.selectedSection;
+  const assignedClassrooms = useMemo(() => getUserAssignedClassrooms(currentUser), [currentUser]);
+  const { grade, section } = useMemo(
+    () => getTeacherActiveClassroom(currentUser, state.selectedGrade, state.selectedSection),
+    [currentUser, state.selectedGrade, state.selectedSection]
+  );
   const [studentSearch, setStudentSearch] = useState('');
   const [filterPendingOnly, setFilterPendingOnly] = useState<'all' | 'pending-eval' | 'pending-obs' | 'complete'>('all');
 
@@ -126,8 +132,38 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             </h1>
             
             <p className="text-sm text-slate-200 max-w-2xl leading-relaxed">
-              Aula: <strong className="text-amber-300 font-bold">{grade}</strong> · Sección <strong className="text-amber-300 font-bold">"{section}"</strong> | Centro Educativo: <span className="font-semibold">{state.schoolInfo.name}</span>.
+              Aula Activa: <strong className="text-amber-300 font-bold">{grade}</strong> · Sección <strong className="text-amber-300 font-bold">"{section}"</strong> | Centro Educativo: <span className="font-semibold">{state.schoolInfo.name}</span>.
             </p>
+
+            {assignedClassrooms.length > 1 && onSelectClassroom && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-200">
+                  Cambiar entre tus aulas asignadas:
+                </span>
+                {assignedClassrooms.map(c => {
+                  const isActive = c.grade === grade && c.section === section;
+                  const count = state.students.filter(s => s.grade === c.grade && s.section === c.section).length;
+                  return (
+                    <button
+                      key={`${c.grade}-${c.section}`}
+                      onClick={() => onSelectClassroom(c.grade, c.section)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1.5 border ${
+                        isActive
+                          ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-md'
+                          : 'bg-white/10 hover:bg-white/20 text-white border-white/25'
+                      }`}
+                    >
+                      <span>{c.grade} "{c.section}"</span>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                        isActive ? 'bg-slate-900/15 text-slate-950' : 'bg-white/15 text-slate-100'
+                      }`}>
+                        {count} est.
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-3 pt-2 text-xs text-slate-300">
               <span className="flex items-center gap-1.5 bg-white/10 px-3 py-1 rounded-full border border-white/10">

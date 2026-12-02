@@ -6,6 +6,14 @@ import {
   AppUser 
 } from '../types';
 import { computeSectionPeriodMetrics } from '../utils/evaluationProgress';
+import {
+  getAvailableGrades,
+  getAvailableSectionsForGrade,
+  getGradeShortLabel,
+  getTeacherActiveClassroom,
+  getUserAssignedClassrooms,
+  userHasAccessToClassroom
+} from '../utils/classroomUtils';
 import { 
   Building2, 
   Database, 
@@ -44,6 +52,7 @@ interface HeaderProps {
   setActiveTab: (tab: 'portal' | 'matrix' | 'observations' | 'bulletin' | 'dashboard' | 'students' | 'teacher-dashboard' | 'reports') => void;
   onGradeChange: (grade: GradeLevel) => void;
   onSectionChange: (section: string) => void;
+  onSelectClassroom?: (grade: GradeLevel, section: string) => void;
   onPeriodChange: (period: EvaluationPeriod) => void;
   onOpenSettings: () => void;
   onOpenStudentManager: () => void;
@@ -68,6 +77,7 @@ export const Header: React.FC<HeaderProps> = ({
   setActiveTab,
   onGradeChange,
   onSectionChange,
+  onSelectClassroom,
   onPeriodChange,
   onOpenSettings,
   onOpenStudentManager,
@@ -89,10 +99,21 @@ export const Header: React.FC<HeaderProps> = ({
   const isCoordinadora = currentUser.role === 'coordinadora';
   const isAdmin = currentUser.role === 'administrador';
 
+  const assignedClassrooms = useMemo(() => getUserAssignedClassrooms(currentUser), [currentUser]);
+  const activeClassroom = useMemo(
+    () => getTeacherActiveClassroom(currentUser, state.selectedGrade, state.selectedSection),
+    [currentUser, state.selectedGrade, state.selectedSection]
+  );
+  const availableGrades = useMemo(() => getAvailableGrades(state), [state]);
+  const availableSections = useMemo(
+    () => getAvailableSectionsForGrade(state, state.selectedGrade),
+    [state, state.selectedGrade]
+  );
+
   // Calculate pending evaluations for this scope using unified period metrics
   const totalPendingEvals = useMemo(() => {
     const targetStudents = isDocente
-      ? state.students.filter(s => s.grade === currentUser.grade && s.section === currentUser.section)
+      ? state.students.filter(s => userHasAccessToClassroom(currentUser, s.grade, s.section))
       : state.students;
 
     const groups = new Map<string, typeof targetStudents>();
@@ -299,13 +320,39 @@ export const Header: React.FC<HeaderProps> = ({
             
             {/* Grade & Section Control */}
             {isDocente ? (
-              // Locked for Teacher: displays her section exclusively
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-bold shadow-2xs">
-                <Lock className="w-3.5 h-3.5 text-blue-600" />
-                <span>Mi Aula Asignada: <strong>{currentUser.grade} "{currentUser.section}"</strong></span>
-              </div>
+              assignedClassrooms.length > 1 ? (
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-bold shadow-2xs">
+                  <Lock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span className="text-[11px] text-blue-800">Mis Aulas:</span>
+                  <select
+                    value={`${activeClassroom.grade}|||${activeClassroom.section}`}
+                    onChange={e => {
+                      const [g, s] = e.target.value.split('|||');
+                      if (onSelectClassroom) {
+                        onSelectClassroom(g as GradeLevel, s);
+                      } else {
+                        onGradeChange(g as GradeLevel);
+                        onSectionChange(s);
+                      }
+                    }}
+                    className="bg-white px-2 py-1 rounded-lg border border-blue-300 font-extrabold text-blue-950 text-xs focus:ring-1 focus:ring-blue-600 cursor-pointer"
+                  >
+                    {assignedClassrooms.map(c => (
+                      <option key={`${c.grade}-${c.section}`} value={`${c.grade}|||${c.section}`}>
+                        {c.grade} "{c.section}"
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                // Single classroom lock for Teacher
+                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-bold shadow-2xs">
+                  <Lock className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Mi Aula Asignada: <strong>{activeClassroom.grade} "{activeClassroom.section}"</strong></span>
+                </div>
+              )
             ) : (
-              // Dropdowns for Admin & Coordinadora to inspect any classroom
+              // Dynamic dropdowns for Admin & Coordinadora to inspect any classroom
               <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
                 <span className="text-slate-500 font-bold px-1.5 text-[11px]">Aula:</span>
                 <select
@@ -313,18 +360,20 @@ export const Header: React.FC<HeaderProps> = ({
                   onChange={e => onGradeChange(e.target.value as GradeLevel)}
                   className="bg-white px-2 py-1 rounded-lg border border-slate-300 font-bold text-slate-800 text-xs focus:ring-1 focus:ring-blue-600"
                 >
-                  <option value="Prekínder">Prekínder (3a)</option>
-                  <option value="Kínder">Kínder (4a)</option>
-                  <option value="Preprimario">Preprimario (5a)</option>
+                  {availableGrades.map(g => (
+                    <option key={g} value={g}>
+                      {getGradeShortLabel(g)} ({g})
+                    </option>
+                  ))}
                 </select>
                 <select
                   value={state.selectedSection}
                   onChange={e => onSectionChange(e.target.value)}
                   className="bg-white px-2 py-1 rounded-lg border border-slate-300 font-bold text-slate-800 text-xs focus:ring-1 focus:ring-blue-600"
                 >
-                  <option value="A">Sec. A</option>
-                  <option value="B">Sec. B</option>
-                  <option value="C">Sec. C</option>
+                  {availableSections.map(sec => (
+                    <option key={sec} value={sec}>Sec. {sec}</option>
+                  ))}
                 </select>
               </div>
             )}
@@ -416,7 +465,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <CheckSquare className="w-4 h-4" />
                   <span>Matriz de Calificación</span>
                   <span className="text-[10px] px-1.5 py-0.2 bg-blue-100 text-blue-800 rounded-full font-mono font-bold">
-                    {currentUser.grade} "{currentUser.section}"
+                    {activeClassroom.grade} "{activeClassroom.section}"
                   </span>
                 </button>
 
@@ -568,7 +617,7 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
               <span>
-                Exportar Excel ({isDocente ? `${currentUser.grade} ${currentUser.section}` : `${state.selectedGrade} ${state.selectedSection}`})
+                Exportar Excel ({isDocente ? `${activeClassroom.grade} ${activeClassroom.section}` : `${state.selectedGrade} ${state.selectedSection}`})
               </span>
             </button>
           </div>

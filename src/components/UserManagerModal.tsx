@@ -1,21 +1,17 @@
 import React, { useState } from 'react';
-import { AppState, AppUser, GradeLevel, UserRole } from '../types';
-import { 
-  X, 
-  UserPlus, 
-  Users, 
-  ShieldCheck, 
-  KeyRound, 
-  Trash2, 
-  Edit3, 
-  Check, 
-  Search, 
-  Lock, 
-  Mail, 
-  GraduationCap,
-  Sparkles,
-  AlertCircle
+import { AppState, AppUser, ClassroomAssignment, GradeLevel, UserRole } from '../types';
+import {
+  X,
+  UserPlus,
+  Users,
+  Trash2,
+  Edit3,
+  Check,
+  Search,
+  AlertCircle,
+  Plus
 } from 'lucide-react';
+import { ALL_GRADE_LEVELS, getGradeLabelWithAge } from '../utils/classroomUtils';
 
 interface UserManagerModalProps {
   state: AppState;
@@ -36,9 +32,6 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
   onUpdateUser,
   onDeleteUser
 }) => {
-  if (!isOpen) return null;
-
-  const users = state.users || [];
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
   const [isCreating, setIsCreating] = useState(false);
@@ -51,8 +44,15 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
   const [formRole, setFormRole] = useState<UserRole>('docente');
   const [formGrade, setFormGrade] = useState<GradeLevel>('Preprimario');
   const [formSection, setFormSection] = useState('A');
+  const [formExtraClassrooms, setFormExtraClassrooms] = useState<ClassroomAssignment[]>([]);
+  const [extraGradeInput, setExtraGradeInput] = useState<GradeLevel>('Párvulo III');
+  const [extraSectionInput, setExtraSectionInput] = useState('A');
   const [formPhone, setFormPhone] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  if (!isOpen) return null;
+
+  const users = state.users || [];
 
   const resetForm = () => {
     setFormName('');
@@ -61,6 +61,9 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
     setFormRole('docente');
     setFormGrade('Preprimario');
     setFormSection('A');
+    setFormExtraClassrooms([]);
+    setExtraGradeInput('Párvulo III');
+    setExtraSectionInput('A');
     setFormPhone('');
     setFormError(null);
     setIsCreating(false);
@@ -79,10 +82,36 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
     setFormRole(user.role);
     setFormGrade(user.grade || 'Preprimario');
     setFormSection(user.section || 'A');
+    setFormExtraClassrooms(user.extraClassrooms || []);
+    setExtraGradeInput('Párvulo III');
+    setExtraSectionInput('A');
     setFormPhone(user.phone || '');
     setFormError(null);
     setIsCreating(false);
     setEditingUserId(user.id);
+  };
+
+  const handleAddExtraClassroom = () => {
+    const cleanSec = extraSectionInput.trim().toUpperCase();
+    if (!cleanSec) return;
+
+    const primarySec = formSection.trim().toUpperCase();
+    if (extraGradeInput === formGrade && cleanSec === primarySec) {
+      setFormError('Esa aula ya está configurada como su aula principal.');
+      return;
+    }
+
+    const alreadyAdded = formExtraClassrooms.some(
+      c => c.grade === extraGradeInput && c.section.toUpperCase() === cleanSec
+    );
+    if (!alreadyAdded) {
+      setFormExtraClassrooms(prev => [...prev, { grade: extraGradeInput, section: cleanSec }]);
+    }
+    setFormError(null);
+  };
+
+  const handleRemoveExtraClassroom = (grade: GradeLevel, section: string) => {
+    setFormExtraClassrooms(prev => prev.filter(c => !(c.grade === grade && c.section === section)));
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -92,6 +121,7 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
     const cleanEmail = formEmail.trim().toLowerCase();
     const cleanName = formName.trim();
     const cleanPass = formPassword.trim();
+    const cleanSection = formSection.trim().toUpperCase();
 
     if (!cleanName || !cleanEmail || !cleanPass) {
       setFormError('Por favor complete el nombre, correo y contraseña.');
@@ -105,6 +135,10 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
       return;
     }
 
+    const sanitizedExtras = formExtraClassrooms.filter(
+      c => !(c.grade === formGrade && c.section.toUpperCase() === cleanSection)
+    );
+
     if (editingUserId) {
       const existingUser = users.find(u => u.id === editingUserId);
       if (!existingUser) return;
@@ -116,7 +150,8 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
         password: cleanPass,
         role: formRole,
         grade: formRole === 'docente' ? formGrade : undefined,
-        section: formRole === 'docente' ? formSection : undefined,
+        section: formRole === 'docente' ? cleanSection : undefined,
+        extraClassrooms: formRole === 'docente' && sanitizedExtras.length > 0 ? sanitizedExtras : undefined,
         phone: formPhone.trim() || undefined
       });
       resetForm();
@@ -127,7 +162,8 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
         password: cleanPass,
         role: formRole,
         grade: formRole === 'docente' ? formGrade : undefined,
-        section: formRole === 'docente' ? formSection : undefined,
+        section: formRole === 'docente' ? cleanSection : undefined,
+        extraClassrooms: formRole === 'docente' && sanitizedExtras.length > 0 ? sanitizedExtras : undefined,
         phone: formPhone.trim() || undefined
       });
       resetForm();
@@ -135,7 +171,7 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
   };
 
   const filteredUsers = users.filter(u => {
-    const matchSearch = u.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+    const matchSearch = u.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                         u.email.toLowerCase().includes(searchTerm.toLowerCase());
     if (!matchSearch) return false;
     if (roleFilter !== 'all' && u.role !== roleFilter) return false;
@@ -145,7 +181,7 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white rounded-3xl shadow-2xl max-w-4xl w-full overflow-hidden border border-slate-200 flex flex-col max-h-[90vh]">
-        
+
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div className="flex items-center gap-3">
@@ -162,11 +198,11 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Crea cuentas para docentes y coordinadoras, asigna aulas y gestiona contraseñas.
+                Crea cuentas para docentes y coordinadoras, asigna aulas (incluyendo multiaula) y gestiona contraseñas.
               </p>
             </div>
           </div>
-          <button 
+          <button
             onClick={onClose}
             className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200 transition-colors"
           >
@@ -176,11 +212,10 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
 
         {/* Content Body */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1 text-xs text-slate-800">
-          
+
           {/* Top action bar */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-1">
-              {/* Search */}
               <div className="relative flex-1 max-w-xs">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -192,7 +227,6 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
                 />
               </div>
 
-              {/* Role filter */}
               <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-semibold">
                 <button
                   onClick={() => setRoleFilter('all')}
@@ -315,7 +349,7 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
                     onChange={e => setFormRole(e.target.value as UserRole)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none font-bold"
                   >
-                    <option value="docente">Docente Titular (Acceso solo a su aula)</option>
+                    <option value="docente">Docente Titular (Acceso solo a sus aulas)</option>
                     <option value="coordinadora">Coordinadora Pedagógica (Supervisión global)</option>
                     <option value="administrador">Administrador General (Acceso Total)</option>
                   </select>
@@ -325,22 +359,24 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
                   <>
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                        Grado Asignado *
+                        Grado Principal *
                       </label>
                       <select
                         value={formGrade}
                         onChange={e => setFormGrade(e.target.value as GradeLevel)}
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none"
                       >
-                        <option value="Prekínder">Prekínder (3 años)</option>
-                        <option value="Kínder">Kínder (4 años)</option>
-                        <option value="Preprimario">Preprimario (5 años)</option>
+                        {ALL_GRADE_LEVELS.map(g => (
+                          <option key={g} value={g}>
+                            {getGradeLabelWithAge(g)}
+                          </option>
+                        ))}
                       </select>
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                        Sección Asignada *
+                        Sección Principal *
                       </label>
                       <input
                         type="text"
@@ -365,6 +401,71 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:ring-2 focus:ring-blue-600 focus:outline-none"
                   />
                 </div>
+
+                {/* Extra Classrooms Editor for Multi-Classroom Teachers */}
+                {formRole === 'docente' && (
+                  <div className="sm:col-span-2 lg:col-span-3 p-3.5 rounded-xl bg-white border border-blue-200 space-y-2.5">
+                    <div>
+                      <span className="text-[11px] font-extrabold text-blue-950 uppercase block">
+                        Aulas Adicionales Asignadas (Multiaula - Opcional)
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        Si la docente atiende otro grado o sección (ej. Párvulo III "A" además de Prekínder "A"), agréguelo aquí para que pueda alternar entre ambos grupos.
+                      </span>
+                    </div>
+
+                    {formExtraClassrooms.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {formExtraClassrooms.map((c, idx) => (
+                          <span
+                            key={`${c.grade}-${c.section}-${idx}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 font-bold text-[11px]"
+                          >
+                            <span>{c.grade} "{c.section}"</span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveExtraClassroom(c.grade, c.section)}
+                              className="text-amber-700 hover:text-rose-700"
+                              title="Quitar aula adicional"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={extraGradeInput}
+                        onChange={e => setExtraGradeInput(e.target.value as GradeLevel)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-slate-50 font-semibold focus:outline-hidden focus:border-blue-600"
+                      >
+                        {ALL_GRADE_LEVELS.map(g => (
+                          <option key={g} value={g}>
+                            {getGradeLabelWithAge(g)}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={extraSectionInput}
+                        maxLength={10}
+                        onChange={e => setExtraSectionInput(e.target.value.toUpperCase())}
+                        placeholder="Sec. (A)"
+                        className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-slate-50 font-bold uppercase focus:outline-hidden focus:border-blue-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddExtraClassroom}
+                        className="px-3 py-1.5 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-900 font-bold text-xs flex items-center gap-1 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Agregar Aula</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="sm:col-span-2 lg:col-span-3 flex justify-end gap-2 pt-2">
                   <button
@@ -394,7 +495,7 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
                   <th className="px-4 py-3">Usuario / Nombre</th>
                   <th className="px-4 py-3">Correo Electrónico</th>
                   <th className="px-4 py-3 text-center">Rol</th>
-                  <th className="px-4 py-3">Aula Asignada</th>
+                  <th className="px-4 py-3">Aula(s) Asignada(s)</th>
                   <th className="px-4 py-3">Contraseña Actual</th>
                   <th className="px-4 py-3 text-right">Acciones</th>
                 </tr>
@@ -409,10 +510,11 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
                 ) : (
                   filteredUsers.map(user => {
                     const isSelf = user.id === currentUser.id;
+                    const extras = user.extraClassrooms || [];
 
                     return (
                       <tr key={user.id} className="hover:bg-slate-50/60 transition-colors">
-                        
+
                         {/* Name */}
                         <td className="px-4 py-3">
                           <div className="font-bold text-slate-900 flex items-center gap-2">
@@ -454,12 +556,22 @@ export const UserManagerModal: React.FC<UserManagerModalProps> = ({
                           )}
                         </td>
 
-                        {/* Assigned Classroom */}
+                        {/* Assigned Classrooms */}
                         <td className="px-4 py-3">
                           {user.role === 'docente' && user.grade ? (
-                            <span className="px-2 py-1 rounded-lg bg-blue-50 text-blue-800 font-bold text-[11px] border border-blue-100 inline-block">
-                              {user.grade} "{user.section}"
-                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-800 font-bold text-[11px] border border-blue-100 inline-block">
+                                {user.grade} "{user.section}"
+                              </span>
+                              {extras.map((ex, idx) => (
+                                <span
+                                  key={`${ex.grade}-${ex.section}-${idx}`}
+                                  className="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 font-bold text-[11px] border border-amber-200 inline-block"
+                                >
+                                  + {ex.grade} "{ex.section}"
+                                </span>
+                              ))}
+                            </div>
                           ) : (
                             <span className="text-slate-400 italic">Acceso Global</span>
                           )}

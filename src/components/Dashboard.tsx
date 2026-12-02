@@ -6,6 +6,12 @@ import {
 } from '../types';
 import { getIndicatorsByGrade } from '../data/minerdCurriculum';
 import { computeSectionPeriodMetrics } from '../utils/evaluationProgress';
+import {
+  getAllActiveClassrooms,
+  getAvailableGrades,
+  getGradeLabelWithAge,
+  getGradeShortLabel
+} from '../utils/classroomUtils';
 import { 
   AlertTriangle, 
   CheckCircle2, 
@@ -61,50 +67,64 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [chartViewMode, setChartViewMode] = useState<'all' | 'completion' | 'attendance' | 'distribution'>('all');
   const [distributionMetric, setDistributionMetric] = useState<'percent' | 'count'>('percent');
 
-  // Compute section-by-section metrics
+  // Compute section-by-section metrics dynamically for all active grades and sections
   const sectionStats = useMemo(() => {
-    const grades: GradeLevel[] = ['Prekínder', 'Kínder', 'Preprimario'];
-    const sections: string[] = ['A', 'B', 'C'];
+    const activeClassrooms = getAllActiveClassrooms(state);
     const list: any[] = [];
 
-    grades.forEach(grade => {
-      sections.forEach(sec => {
-        const students = state.students.filter(s => s.grade === grade && s.section === sec);
-        if (students.length === 0) return;
+    activeClassrooms.forEach(({ grade, section: sec }) => {
+      const students = state.students.filter(
+        s => s.grade === grade && s.section.trim().toUpperCase() === sec
+      );
+      if (students.length === 0) return;
 
-        const teacher = state.teachers.find(t => t.grade === grade && t.section === sec);
-        const metrics = computeSectionPeriodMetrics(students, state.evaluations, grade, currentPeriod);
-        const isLagging = metrics.progressPercent < 50;
+      const teacher = state.teachers.find(
+        t => t.grade === grade && t.section.trim().toUpperCase() === sec
+      );
+      const userTeacher = !teacher
+        ? (state.users || []).find(
+            u =>
+              u.role === 'docente' &&
+              ((u.grade === grade && u.section?.trim().toUpperCase() === sec) ||
+                (u.extraClassrooms || []).some(
+                  c => c.grade === grade && c.section.trim().toUpperCase() === sec
+                ))
+          )
+        : undefined;
 
-        list.push({
-          grade,
-          section: sec,
-          teacherName: teacher?.name || 'Docente sin asignar',
-          studentsCount: students.length,
-          totalIndicators: metrics.totalCurriculumIndicators,
-          workedIndicatorsCount: metrics.workedIndicatorsCount,
-          hasStartedSection: metrics.hasStartedSection,
-          progressPercent: metrics.progressPercent,
-          filledScores: metrics.filledScores,
-          cappedFilledScores: metrics.cappedFilledScores,
-          totalExpectedScores: metrics.totalExpectedScores,
-          countL: metrics.countL,
-          countEP: metrics.countEP,
-          countI: metrics.countI,
-          percentL: metrics.percentL,
-          percentEP: metrics.percentEP,
-          percentI: metrics.percentI,
-          observationsComplete: metrics.observationsCompleteCount,
-          observationsPending: metrics.observationsPendingCount,
-          bulletinsReady: metrics.readyBulletinsCount,
-          bulletinsPending: metrics.pendingBulletinsCount,
-          isLagging
-        });
+      const metrics = computeSectionPeriodMetrics(students, state.evaluations, grade, currentPeriod);
+      const isLagging = metrics.progressPercent < 50;
+
+      list.push({
+        grade,
+        section: sec,
+        teacherName: teacher?.name || userTeacher?.name || 'Docente sin asignar',
+        studentsCount: students.length,
+        totalIndicators: metrics.totalCurriculumIndicators,
+        workedIndicatorsCount: metrics.workedIndicatorsCount,
+        hasStartedSection: metrics.hasStartedSection,
+        progressPercent: metrics.progressPercent,
+        filledScores: metrics.filledScores,
+        cappedFilledScores: metrics.cappedFilledScores,
+        totalExpectedScores: metrics.totalExpectedScores,
+        countL: metrics.countL,
+        countEP: metrics.countEP,
+        countI: metrics.countI,
+        percentL: metrics.percentL,
+        percentEP: metrics.percentEP,
+        percentI: metrics.percentI,
+        observationsComplete: metrics.observationsCompleteCount,
+        observationsPending: metrics.observationsPendingCount,
+        bulletinsReady: metrics.readyBulletinsCount,
+        bulletinsPending: metrics.pendingBulletinsCount,
+        isLagging
       });
     });
 
     return list;
-  }, [state.students, state.evaluations, currentPeriod, state.teachers]);
+  }, [state, currentPeriod]);
+
+  const availableGrades = useMemo(() => getAvailableGrades(state), [state]);
 
   // Global Aggregate metrics
   const globalSummary = useMemo(() => {
@@ -215,7 +235,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         });
 
         const attendanceRate = totalDias > 0 ? Math.round((totalPresentes / totalDias) * 100) : 96;
-        const gradeShort = sec.grade === 'Prekínder' ? 'Prek' : sec.grade === 'Kínder' ? 'Kind' : 'Prep';
+        const gradeShort = getGradeShortLabel(sec.grade);
         const label = `${gradeShort} ${sec.section}`;
 
         return {
@@ -447,9 +467,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
               className="text-xs py-1.5 px-3 bg-slate-50 border border-slate-300 rounded-lg font-semibold text-slate-700 focus:outline-hidden focus:border-blue-600"
             >
               <option value="all">Todos los Cursos</option>
-              <option value="Prekínder">Prekínder (3 Años)</option>
-              <option value="Kínder">Kínder (4 Años)</option>
-              <option value="Preprimario">Preprimario (5 Años)</option>
+              {availableGrades.map(g => (
+                <option key={g} value={g}>
+                  {getGradeLabelWithAge(g)}
+                </option>
+              ))}
             </select>
 
             {/* View Mode Pills */}

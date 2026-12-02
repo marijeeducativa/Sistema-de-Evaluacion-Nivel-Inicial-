@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { runCronMaintenanceTask } from '../services/supabaseService';
 import { exportStateAsJson, exportSectionStateAsJson } from '../services/storage';
+import { getTeacherActiveClassroom } from '../utils/classroomUtils';
 import { 
   X, 
   Upload, 
@@ -52,8 +53,11 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
   onImportTeacherSectionJson
 }) => {
   const isDocente = currentUser?.role === 'docente';
-  const teacherGrade = currentUser?.grade || state.selectedGrade;
-  const teacherSection = currentUser?.section || state.selectedSection;
+  const { grade: teacherGrade, section: teacherSection } = getTeacherActiveClassroom(
+    currentUser,
+    state.selectedGrade,
+    state.selectedSection
+  );
 
   const [activeTab, setActiveTab] = useState<'school' | 'supabase' | 'backup'>(
     isDocente ? 'backup' : 'supabase'

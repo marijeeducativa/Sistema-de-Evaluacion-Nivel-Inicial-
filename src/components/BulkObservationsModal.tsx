@@ -6,6 +6,7 @@ import {
   GradeLevel, 
   Student 
 } from '../types';
+import { getAllActiveClassrooms } from '../utils/classroomUtils';
 import { 
   X, 
   Upload, 
@@ -57,8 +58,6 @@ export const BulkObservationsModal: React.FC<BulkObservationsModalProps> = ({
   onClose,
   onBatchUpdateObservations
 }) => {
-  if (!isOpen) return null;
-
   // Configuration options
   const [targetPeriod, setTargetPeriod] = useState<EvaluationPeriod | 'AUTO'>('AUTO');
   const [selectedScope, setSelectedScope] = useState<'ALL' | string>('ALL'); // 'ALL' or `${grade}-${section}`
@@ -87,23 +86,23 @@ export const BulkObservationsModal: React.FC<BulkObservationsModalProps> = ({
       .trim();
   };
 
-  // Grade/section options for filtering
+  // Grade/section options for filtering (dynamically includes Párvulo III and custom sections)
   const sectionOptions = useMemo(() => {
     const list: { grade: GradeLevel; section: string; label: string }[] = [];
-    ['Prekínder', 'Kínder', 'Preprimario'].forEach((g) => {
-      ['A', 'B', 'C'].forEach((s) => {
-        const count = state.students.filter(st => st.grade === g && st.section === s).length;
-        if (count > 0) {
-          list.push({
-            grade: g as GradeLevel,
-            section: s,
-            label: `${g} "${s}" (${count} alumnos)`
-          });
-        }
-      });
+    getAllActiveClassrooms(state).forEach(({ grade, section }) => {
+      const count = state.students.filter(
+        st => st.grade === grade && st.section.trim().toUpperCase() === section
+      ).length;
+      if (count > 0) {
+        list.push({
+          grade,
+          section,
+          label: `${grade} "${section}" (${count} alumnos)`
+        });
+      }
     });
     return list;
-  }, [state.students]);
+  }, [state]);
 
   // Parse raw text or table data into normalized objects
   const parseCSVContent = (content: string) => {
@@ -401,6 +400,8 @@ export const BulkObservationsModal: React.FC<BulkObservationsModalProps> = ({
     const fileName = `Plantilla_Observaciones_SENI_${periodToUse}_${selectedScope !== 'ALL' ? selectedScope.replace('___', '_') : 'Todas_Aulas'}.xlsx`;
     XLSX.writeFile(workbook, fileName);
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-fadeIn">

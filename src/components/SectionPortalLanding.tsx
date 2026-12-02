@@ -6,6 +6,7 @@ import {
   Teacher 
 } from '../types';
 import { computeSectionPeriodMetrics } from '../utils/evaluationProgress';
+import { getAllActiveClassrooms } from '../utils/classroomUtils';
 import { 
   Search, 
   ArrowRight, 
@@ -41,45 +42,55 @@ export const SectionPortalLanding: React.FC<SectionPortalLandingProps> = ({
 
   const currentPeriod = state.currentPeriod;
 
-  // Compute sections data based on state
+  // Compute sections data dynamically across all active classrooms (including newly created ones)
   const sectionsData = useMemo(() => {
-    // Collect all grade/section combinations
+    const activeClassrooms = getAllActiveClassrooms(state);
     const result: any[] = [];
-    
-    // Maintain standard order: Prekínder A, B -> Kínder A, B, C -> Preprimario A, B, C
-    const gradeOrder: GradeLevel[] = ['Prekínder', 'Kínder', 'Preprimario'];
-    const sectionOrder = ['A', 'B', 'C'];
 
-    gradeOrder.forEach(grade => {
-      sectionOrder.forEach(sec => {
-        const students = state.students.filter(s => s.grade === grade && s.section === sec);
-        if (students.length === 0) return;
+    activeClassrooms.forEach(({ grade, section: sec }) => {
+      const students = state.students.filter(
+        s => s.grade === grade && s.section.trim().toUpperCase() === sec
+      );
+      const teacher = state.teachers.find(
+        t => t.grade === grade && t.section.trim().toUpperCase() === sec
+      );
+      const userTeacher = !teacher
+        ? (state.users || []).find(
+            u =>
+              u.role === 'docente' &&
+              ((u.grade === grade && u.section?.trim().toUpperCase() === sec) ||
+                (u.extraClassrooms || []).some(
+                  c => c.grade === grade && c.section.trim().toUpperCase() === sec
+                ))
+          )
+        : undefined;
 
-        const teacher = state.teachers.find(t => t.grade === grade && t.section === sec);
-        const metrics = computeSectionPeriodMetrics(students, state.evaluations, grade, currentPeriod);
+      if (students.length === 0 && !teacher && !userTeacher) return;
 
-        result.push({
-          grade,
-          section: sec,
-          teacher,
-          teacherName: teacher?.name || 'Docente Titular Asignada',
-          studentsCount: students.length,
-          evaluatedCount: metrics.readyBulletinsCount,
-          evaluatedIndicatorsCount: metrics.evaluatedCount,
-          pendingStudents: metrics.pendingBulletinsCount,
-          pendingIndicatorsCount: metrics.pendingEvaluationCount,
-          pendingObservationsCount: metrics.observationsPendingCount,
-          progressPercent: metrics.progressPercent,
-          totalIndicators: metrics.totalCurriculumIndicators,
-          workedIndicatorsCount: metrics.workedIndicatorsCount,
-          hasStartedSection: metrics.hasStartedSection,
-          isComplete: metrics.pendingBulletinsCount === 0 && students.length > 0
-        });
+      const metrics = computeSectionPeriodMetrics(students, state.evaluations, grade, currentPeriod);
+
+      result.push({
+        grade,
+        section: sec,
+        teacher,
+        teacherName: teacher?.name || userTeacher?.name || 'Docente Titular Asignada',
+        studentsCount: students.length,
+        evaluatedCount: metrics.readyBulletinsCount,
+        evaluatedIndicatorsCount: metrics.evaluatedCount,
+        pendingStudents: metrics.pendingBulletinsCount,
+        pendingIndicatorsCount: metrics.pendingEvaluationCount,
+        pendingObservationsCount: metrics.observationsPendingCount,
+        progressPercent: metrics.progressPercent,
+        totalIndicators: metrics.totalCurriculumIndicators,
+        workedIndicatorsCount: metrics.workedIndicatorsCount,
+        hasStartedSection: metrics.hasStartedSection,
+        isEmptySection: students.length === 0,
+        isComplete: metrics.pendingBulletinsCount === 0 && students.length > 0
       });
     });
 
     return result;
-  }, [state.students, state.evaluations, state.teachers, currentPeriod]);
+  }, [state, currentPeriod]);
 
   // Filter sections by search query (teacher name, grade, section)
   const filteredSections = useMemo(() => {
@@ -191,7 +202,12 @@ export const SectionPortalLanding: React.FC<SectionPortalLandingProps> = ({
 
                 {/* Status Box */}
                 <div className="mt-3.5">
-                  {isComplete ? (
+                  {item.isEmptySection ? (
+                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-blue-50 text-blue-900 border border-blue-200 text-xs font-medium">
+                      <AlertTriangle className="w-4 h-4 text-blue-600 shrink-0" />
+                      <span>Sección creada sin estudiantes aún. Lista para inscribir o mover niños.</span>
+                    </div>
+                  ) : isComplete ? (
                     <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                       <span>¡Sección 100% al día! Sin pendientes.</span>

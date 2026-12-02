@@ -14,6 +14,13 @@ import {
   Users
 } from 'lucide-react';
 import { extractFamilyName, getStudentFamilyName } from '../utils/familyName';
+import {
+  ALL_GRADE_LEVELS,
+  getAllActiveClassrooms,
+  getAvailableGrades,
+  getAvailableSectionsForGrade,
+  getGradeLabelWithAge
+} from '../utils/classroomUtils';
 
 interface StudentListViewProps {
   state: AppState;
@@ -55,6 +62,16 @@ export const StudentListView: React.FC<StudentListViewProps> = ({
       return true;
     }).sort((a, b) => a.fullName.localeCompare(b.fullName));
   }, [state.students, selectedGrade, selectedSection, search]);
+
+  const availableGrades = useMemo(() => getAvailableGrades(state), [state]);
+  const allActiveSections = useMemo(
+    () => Array.from(new Set(getAllActiveClassrooms(state).map(c => c.section))).sort(),
+    [state]
+  );
+  const editAvailableSections = useMemo(() => {
+    const secs = getAvailableSectionsForGrade(state, editGrade);
+    return secs.includes(editSection) ? secs : [...secs, editSection].sort();
+  }, [state, editGrade, editSection]);
 
   const handleStartEdit = (student: Student) => {
     setEditingStudent(student);
@@ -129,9 +146,11 @@ export const StudentListView: React.FC<StudentListViewProps> = ({
             className="p-1.5 text-xs rounded-lg border border-slate-300 bg-white font-medium"
           >
             <option value="all">Todos los Grados</option>
-            <option value="Prekínder">Prekínder</option>
-            <option value="Kínder">Kínder</option>
-            <option value="Preprimario">Preprimario</option>
+            {availableGrades.map(g => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
           </select>
 
           {/* Section filter */}
@@ -141,9 +160,11 @@ export const StudentListView: React.FC<StudentListViewProps> = ({
             className="p-1.5 text-xs rounded-lg border border-slate-300 bg-white font-medium"
           >
             <option value="all">Todas las Secciones</option>
-            <option value="A">Sección A</option>
-            <option value="B">Sección B</option>
-            <option value="C">Sección C</option>
+            {allActiveSections.map(sec => (
+              <option key={sec} value={sec}>
+                Sección {sec}
+              </option>
+            ))}
           </select>
 
           {onOpenMoveStudent && (
@@ -335,9 +356,11 @@ export const StudentListView: React.FC<StudentListViewProps> = ({
                     onChange={(e) => setEditGrade(e.target.value as GradeLevel)}
                     className="w-full p-2 border border-slate-300 rounded-lg bg-white font-medium focus:border-amber-600 focus:outline-hidden"
                   >
-                    <option value="Prekínder">Prekínder (3 años)</option>
-                    <option value="Kínder">Kínder (4 años)</option>
-                    <option value="Preprimario">Preprimario (5 años)</option>
+                    {ALL_GRADE_LEVELS.map(g => (
+                      <option key={g} value={g}>
+                        {getGradeLabelWithAge(g)}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -348,9 +371,11 @@ export const StudentListView: React.FC<StudentListViewProps> = ({
                     onChange={(e) => setEditSection(e.target.value)}
                     className="w-full p-2 border border-slate-300 rounded-lg bg-white font-medium focus:border-amber-600 focus:outline-hidden"
                   >
-                    <option value="A">Sección A</option>
-                    <option value="B">Sección B</option>
-                    <option value="C">Sección C</option>
+                    {editAvailableSections.map(sec => (
+                      <option key={sec} value={sec}>
+                        Sección {sec}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -358,7 +383,7 @@ export const StudentListView: React.FC<StudentListViewProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">Edad en Años</label>
                   <input
                     type="number"
-                    min={2}
+                    min={1}
                     max={6}
                     value={editAge}
                     onChange={(e) => setEditAge(parseInt(e.target.value) || 0)}

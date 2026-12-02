@@ -1,28 +1,27 @@
-import React, { useState, useMemo } from 'react';
-import { 
-  AppState, 
-  Student, 
-  GradeLevel, 
-  EvaluationPeriod,
-  ScoreValue 
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  AppState,
+  GradeLevel,
+  EvaluationPeriod
 } from '../types';
 import { getIndicatorsByGrade } from '../data/minerdCurriculum';
-import { 
-  ArrowRightLeft, 
-  X, 
-  CheckCircle2, 
-  AlertTriangle, 
-  GraduationCap, 
-  Users, 
-  ShieldCheck, 
-  Check, 
-  UserCheck, 
+import {
+  ArrowRightLeft,
+  X,
+  CheckCircle2,
+  Users,
+  ShieldCheck,
+  UserCheck,
   ArrowRight,
-  Sparkles,
-  FileText,
   Search,
   School
 } from 'lucide-react';
+import {
+  ALL_GRADE_LEVELS,
+  getAvailableSectionsForGrade,
+  getDefaultAgeForGrade,
+  getGradeLabelWithAge
+} from '../utils/classroomUtils';
 
 interface MoveStudentModalProps {
   state: AppState;
@@ -52,16 +51,26 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
   onMoveStudent,
   onBatchMoveStudents
 }) => {
-  if (!isOpen) return null;
-
   // Active mode: 'single' (one student) or 'batch' (multiple students from section)
-  const [mode, setMode] = useState<'single' | 'batch'>('single');
+  const [mode, setMode] = useState<'single' | 'batch'>(initialStudentId ? 'single' : 'batch');
 
   // Single student mode state
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     initialStudentId || (state.students.length > 0 ? state.students[0].id : '')
   );
   const [studentSearch, setStudentSearch] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      if (initialStudentId) {
+        setSelectedStudentId(initialStudentId);
+        setMode('single');
+      } else {
+        setBatchSourceGrade(state.selectedGrade);
+        setBatchSourceSection(state.selectedSection);
+      }
+    }
+  }, [isOpen, initialStudentId, state.selectedGrade, state.selectedSection]);
 
   // Selected student object
   const currentStudent = useMemo(() => {
@@ -86,27 +95,29 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
   const [batchSourceGrade, setBatchSourceGrade] = useState<GradeLevel>(state.selectedGrade);
   const [batchSourceSection, setBatchSourceSection] = useState<string>(state.selectedSection);
   const [batchTargetGrade, setBatchTargetGrade] = useState<GradeLevel>(state.selectedGrade);
-  const [batchTargetSection, setBatchTargetSection] = useState<string>('B');
+  const [batchTargetSection, setBatchTargetSection] = useState<string>('A');
   const [selectedBatchStudentIds, setSelectedBatchStudentIds] = useState<string[]>([]);
 
   // Update target destination defaults when student changes
-  React.useEffect(() => {
+  useEffect(() => {
     if (currentStudent) {
       setTargetGrade(currentStudent.grade);
       setTargetSection(currentStudent.section);
     }
-  }, [selectedStudentId]);
+  }, [currentStudent]);
 
-  // Available sections for the target grade
+  // Available sections for the target grade (includes empty newly-created sections!)
   const availableTargetSections = useMemo(() => {
-    const sections = Array.from(
-      new Set(state.students.filter(s => s.grade === targetGrade).map(s => s.section))
-    ).sort();
-    if (!sections.includes('A')) sections.push('A');
-    if (!sections.includes('B')) sections.push('B');
-    if (!sections.includes('C')) sections.push('C');
-    return sections.sort();
-  }, [state.students, targetGrade]);
+    const sections = new Set(getAvailableSectionsForGrade(state, targetGrade));
+    sections.add('A');
+    sections.add('B');
+    sections.add('C');
+    return Array.from(sections).sort();
+  }, [state, targetGrade]);
+
+  const availableBatchSourceSections = useMemo(() => {
+    return getAvailableSectionsForGrade(state, batchSourceGrade);
+  }, [state, batchSourceGrade]);
 
   // Filtered student list for single mode search
   const filteredStudentsList = useMemo(() => {
@@ -131,15 +142,7 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
 
   // Recommended standard age for target grade
   const standardAgeForTargetGrade = useMemo(() => {
-    switch (targetGrade) {
-      case 'Prekínder': return 3;
-      case 'Kínder': return 4;
-      case 'Preprimario': return 5;
-      case 'Párvulo I': return 1;
-      case 'Párvulo II': return 2;
-      case 'Párvulo III': return 3;
-      default: return 5;
-    }
+    return getDefaultAgeForGrade(targetGrade);
   }, [targetGrade]);
 
   // Summary of existing evaluations for the selected student
@@ -173,6 +176,23 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
       hasAnyObservations
     };
   }, [currentStudent, state.evaluations]);
+
+  if (!isOpen) return null;
+
+  const findTeacherName = (grade: GradeLevel, section: string): string => {
+    const cleanSec = section.trim().toUpperCase();
+    const t = state.teachers.find(
+      item => item.grade === grade && item.section.toUpperCase() === cleanSec
+    );
+    if (t) return t.name;
+    const u = (state.users || []).find(user =>
+      user.role === 'docente' && (
+        (user.grade === grade && user.section?.toUpperCase() === cleanSec) ||
+        (user.extraClassrooms || []).some(ex => ex.grade === grade && ex.section.toUpperCase() === cleanSec)
+      )
+    );
+    return u?.name || 'Sin docente asignada aún';
+  };
 
   // Final target section value
   const finalSection = isCustomSection ? customSectionInput.trim().toUpperCase() : targetSection;
@@ -244,7 +264,6 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
         { navigateToDestination }
       );
     } else {
-      // Fallback sequential
       selectedBatchStudentIds.forEach(id => {
         onMoveStudent(id, batchTargetGrade, finalBatchSection, undefined, { navigateToDestination: false });
       });
@@ -257,7 +276,7 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden border border-slate-200 my-auto flex flex-col max-h-[90vh]">
-        
+
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -309,7 +328,7 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-6 text-xs text-slate-800 flex-1">
-          
+
           {/* Integrity Guarantee Banner */}
           <div className="p-3.5 bg-emerald-50/80 border border-emerald-200 rounded-xl flex items-start gap-3">
             <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
@@ -318,7 +337,7 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                 Garantía de Integridad Pedagógica MINERD:
               </span>
               <p className="text-emerald-900 text-[11px] leading-relaxed">
-                Al mover un estudiante, <strong>no se pierde ninguna información</strong>: sus observaciones cualitativas (fortalezas y sugerencias familiares de P1, P2 y P3) y su registro de asistencia se transfieren exactamente como fueron redactados. Si se traslada a otro curso, sus calificaciones se adaptan a los indicadores oficiales del grado destino por equivalencia curricular.
+                Al mover estudiantes, <strong>no se pierde ninguna información</strong>: sus observaciones cualitativas (fortalezas y sugerencias familiares de P1, P2 y P3) y su registro de asistencia se transfieren exactamente como fueron redactados. Si cambian de grado (por ejemplo, de Prekínder a Párvulo III), se activan de inmediato los indicadores oficiales del grado destino.
               </p>
             </div>
           </div>
@@ -326,8 +345,7 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
           {/* MODE 1: SINGLE STUDENT MOVE */}
           {mode === 'single' && (
             <form onSubmit={handleSingleMoveSubmit} className="space-y-5">
-              
-              {/* 1. Student Selector */}
+
               <div className="space-y-2">
                 <label className="block font-bold text-slate-700">
                   1. Seleccione el Estudiante a Trasladar:
@@ -357,7 +375,6 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                 </div>
               </div>
 
-              {/* 2. Current Student Details Card */}
               {currentStudent && (
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
@@ -380,7 +397,6 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Summary of evaluations to be moved */}
                   {studentEvalSummary && (
                     <div className="space-y-1.5">
                       <span className="text-[11px] font-bold text-slate-700 block">
@@ -411,7 +427,6 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                 </div>
               )}
 
-              {/* 3. Destination Classroom Selector */}
               <div className="p-4 bg-indigo-50/40 border border-indigo-200/80 rounded-xl space-y-4">
                 <h3 className="font-bold text-indigo-950 flex items-center gap-2">
                   <ArrowRight className="w-4 h-4 text-indigo-600" />
@@ -419,32 +434,26 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                 </h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* Target Grade */}
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
                       Curso / Grado Destino:
                     </label>
                     <select
                       value={targetGrade}
-                      onChange={(e) => {
-                        const newG = e.target.value as GradeLevel;
-                        setTargetGrade(newG);
-                      }}
+                      onChange={(e) => setTargetGrade(e.target.value as GradeLevel)}
                       className="w-full p-2 border border-slate-300 rounded-lg bg-white font-bold text-slate-900 focus:outline-hidden focus:border-indigo-600"
                     >
-                      <option value="Prekínder">Prekínder (3 Años)</option>
-                      <option value="Kínder">Kínder (4 Años)</option>
-                      <option value="Preprimario">Preprimario (5 Años)</option>
-                      <option value="Párvulo I">Párvulo I (1 Año)</option>
-                      <option value="Párvulo II">Párvulo II (2 Años)</option>
-                      <option value="Párvulo III">Párvulo III (3 Años)</option>
+                      {ALL_GRADE_LEVELS.map(g => (
+                        <option key={g} value={g}>
+                          {getGradeLabelWithAge(g)}
+                        </option>
+                      ))}
                     </select>
                     <span className="text-[10px] text-slate-500 mt-1 block">
                       Currículo oficial con {getIndicatorsByGrade(targetGrade).length} indicadores
                     </span>
                   </div>
 
-                  {/* Target Section */}
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="font-semibold text-slate-700">Sección Destino:</label>
@@ -460,7 +469,7 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                     {isCustomSection ? (
                       <input
                         type="text"
-                        placeholder="Ej. C, D, Tarde..."
+                        placeholder="Ej. A, B, C, D..."
                         value={customSectionInput}
                         onChange={(e) => setCustomSectionInput(e.target.value)}
                         className="w-full p-2 border border-slate-300 rounded-lg bg-white font-bold uppercase focus:outline-hidden focus:border-indigo-600"
@@ -479,12 +488,11 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                       </select>
                     )}
                     <span className="text-[10px] text-slate-500 mt-1 block">
-                      Docente asignada: {state.teachers.find(t => t.grade === targetGrade && t.section === finalSection)?.name || 'Sin docente asignada aún'}
+                      Docente asignada: {findTeacherName(targetGrade, finalSection)}
                     </span>
                   </div>
                 </div>
 
-                {/* Optional Grade Adjustment Options */}
                 {currentStudent && currentStudent.grade !== targetGrade && (
                   <div className="pt-2 border-t border-indigo-200/60 space-y-2">
                     <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-800">
@@ -499,7 +507,7 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                       </span>
                     </label>
                     <p className="text-[11px] text-amber-800 bg-amber-50 p-2 rounded-lg border border-amber-200">
-                      ⚠️ <strong>Cambio de Curso detectado:</strong> El estudiante pasará de {currentStudent.grade} a {targetGrade}. Se conservarán todas sus observaciones cualitativas, su récord de asistencia, y sus calificaciones se mapearán a los indicadores oficiales de {targetGrade}.
+                      ⚠️ <strong>Cambio de Curso detectado:</strong> El estudiante pasará de {currentStudent.grade} a {targetGrade}. Se conservarán todas sus observaciones cualitativas, su récord de asistencia y sus calificaciones se mapearán a los indicadores oficiales de {targetGrade}.
                     </p>
                   </div>
                 )}
@@ -517,10 +525,8 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                     </span>
                   </label>
                 </div>
-
               </div>
 
-              {/* Submit / Cancel Buttons */}
               <div className="flex justify-end gap-2.5 pt-2">
                 <button
                   type="button"
@@ -545,10 +551,9 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
           {/* MODE 2: BATCH MOVE */}
           {mode === 'batch' && (
             <form onSubmit={handleBatchMoveSubmit} className="space-y-5">
-              
-              {/* Batch Classroom Origen & Destino */}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                
+
                 {/* Origen */}
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                   <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
@@ -561,14 +566,17 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                       <select
                         value={batchSourceGrade}
                         onChange={(e) => {
-                          setBatchSourceGrade(e.target.value as GradeLevel);
+                          const g = e.target.value as GradeLevel;
+                          setBatchSourceGrade(g);
+                          const secs = getAvailableSectionsForGrade(state, g);
+                          setBatchSourceSection(secs[0] || 'A');
                           setSelectedBatchStudentIds([]);
                         }}
                         className="w-full p-2 border border-slate-300 rounded-lg bg-white font-medium"
                       >
-                        <option value="Prekínder">Prekínder</option>
-                        <option value="Kínder">Kínder</option>
-                        <option value="Preprimario">Preprimario</option>
+                        {ALL_GRADE_LEVELS.map(g => (
+                          <option key={g} value={g}>{getGradeLabelWithAge(g)}</option>
+                        ))}
                       </select>
                     </div>
                     <div>
@@ -581,7 +589,7 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                         }}
                         className="w-full p-2 border border-slate-300 rounded-lg bg-white font-medium"
                       >
-                        {Array.from(new Set(state.students.filter(s => s.grade === batchSourceGrade).map(s => s.section))).sort().map(sec => (
+                        {availableBatchSourceSections.map(sec => (
                           <option key={sec} value={sec}>Sección {sec}</option>
                         ))}
                       </select>
@@ -606,9 +614,9 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                         onChange={(e) => setBatchTargetGrade(e.target.value as GradeLevel)}
                         className="w-full p-2 border border-slate-300 rounded-lg bg-white font-bold"
                       >
-                        <option value="Prekínder">Prekínder</option>
-                        <option value="Kínder">Kínder</option>
-                        <option value="Preprimario">Preprimario</option>
+                        {ALL_GRADE_LEVELS.map(g => (
+                          <option key={g} value={g}>{getGradeLabelWithAge(g)}</option>
+                        ))}
                       </select>
                     </div>
                     <div>
@@ -617,13 +625,13 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                         type="text"
                         value={batchTargetSection}
                         onChange={(e) => setBatchTargetSection(e.target.value.toUpperCase())}
-                        placeholder="Ej. B"
+                        placeholder="Ej. A"
                         className="w-full p-2 border border-slate-300 rounded-lg bg-white font-bold uppercase"
                       />
                     </div>
                   </div>
-                  <p className="text-[11px] text-indigo-700">
-                    Docente: {state.teachers.find(t => t.grade === batchTargetGrade && t.section === batchTargetSection)?.name || 'Sin asignar'}
+                  <p className="text-[11px] text-indigo-700 font-medium">
+                    Docente: {findTeacherName(batchTargetGrade, batchTargetSection)}
                   </p>
                 </div>
 
@@ -697,7 +705,6 @@ export const MoveStudentModal: React.FC<MoveStudentModalProps> = ({
                 </div>
               </div>
 
-              {/* Submit Buttons */}
               <div className="flex justify-end gap-2.5 pt-2">
                 <button
                   type="button"

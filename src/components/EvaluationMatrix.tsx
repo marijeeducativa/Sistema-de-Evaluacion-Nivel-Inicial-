@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   AppState, 
   ScoreValue, 
@@ -39,6 +39,7 @@ import {
   EvaluatedPhraseMatch
 } from '../utils/pedagogicalPhraseMatcher';
 import { computeSectionPeriodMetrics } from '../utils/evaluationProgress';
+import { getTeacherActiveClassroom } from '../utils/classroomUtils';
 
 interface EvaluationMatrixProps {
   state: AppState;
@@ -92,8 +93,11 @@ export const EvaluationMatrix: React.FC<EvaluationMatrixProps> = ({
   onNavigateToBulletin,
   onOpenMoveStudent
 }) => {
-  const selectedGrade = (currentUser?.role === 'docente' && currentUser.grade) ? currentUser.grade : state.selectedGrade;
-  const selectedSection = (currentUser?.role === 'docente' && currentUser.section) ? currentUser.section : state.selectedSection;
+  const { grade: selectedGrade, section: selectedSection } = getTeacherActiveClassroom(
+    currentUser,
+    state.selectedGrade,
+    state.selectedSection
+  );
 
   // Students in active classroom
   const sectionStudents = useMemo(() => {
@@ -104,6 +108,10 @@ export const EvaluationMatrix: React.FC<EvaluationMatrixProps> = ({
 
   // Current student being evaluated
   const [currentStudentIndex, setCurrentStudentIndex] = useState<number>(0);
+
+  useEffect(() => {
+    setCurrentStudentIndex(0);
+  }, [selectedGrade, selectedSection]);
   
   // Safe active student
   const currentStudent = sectionStudents[currentStudentIndex] || sectionStudents[0] || null;

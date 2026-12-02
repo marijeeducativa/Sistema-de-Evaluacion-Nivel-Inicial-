@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   AppState, 
   GradeLevel, 
@@ -16,6 +16,13 @@ import {
   buildStudentPeriodSummary,
   EvaluatedPhraseMatch
 } from '../utils/pedagogicalPhraseMatcher';
+import {
+  getAllActiveClassrooms,
+  getAvailableGrades,
+  getAvailableSectionsForGrade,
+  getTeacherActiveClassroom,
+  getUserAssignedClassrooms
+} from '../utils/classroomUtils';
 import { 
   Sparkles, 
   Search, 
@@ -74,18 +81,6 @@ interface QualitativeObservationsProps {
   onOpenBulkObservations?: () => void;
 }
 
-// All ordered sections in the school for quick previous/next classroom navigation
-const ALL_SECTIONS: { grade: GradeLevel; section: string }[] = [
-  { grade: 'Prekínder', section: 'A' },
-  { grade: 'Prekínder', section: 'B' },
-  { grade: 'Kínder', section: 'A' },
-  { grade: 'Kínder', section: 'B' },
-  { grade: 'Kínder', section: 'C' },
-  { grade: 'Preprimario', section: 'A' },
-  { grade: 'Preprimario', section: 'B' },
-  { grade: 'Preprimario', section: 'C' },
-];
-
 export const QualitativeObservations: React.FC<QualitativeObservationsProps> = ({
   state,
   currentUser,
@@ -99,9 +94,23 @@ export const QualitativeObservations: React.FC<QualitativeObservationsProps> = (
   onPeriodChange,
   onOpenBulkObservations
 }) => {
-  const selectedGrade = (currentUser?.role === 'docente' && currentUser.grade) ? currentUser.grade : state.selectedGrade;
-  const selectedSection = (currentUser?.role === 'docente' && currentUser.section) ? currentUser.section : state.selectedSection;
+  const { grade: selectedGrade, section: selectedSection } = getTeacherActiveClassroom(
+    currentUser,
+    state.selectedGrade,
+    state.selectedSection
+  );
   const currentPeriod = state.currentPeriod;
+
+  const isDocente = currentUser?.role === 'docente';
+  const navigableClassrooms = useMemo(() => {
+    if (isDocente) return getUserAssignedClassrooms(currentUser);
+    return getAllActiveClassrooms(state);
+  }, [isDocente, currentUser, state]);
+  const availableGrades = useMemo(() => getAvailableGrades(state), [state]);
+  const availableSections = useMemo(
+    () => getAvailableSectionsForGrade(state, selectedGrade),
+    [state, selectedGrade]
+  );
 
   // View Mode: 'review' (Revisión Continua de Aula - Coordinación) or 'single' (Ficha Individual Asistida)
   const [viewMode, setViewMode] = useState<'review' | 'single'>('review');
@@ -132,10 +141,20 @@ export const QualitativeObservations: React.FC<QualitativeObservationsProps> = (
     initialStudentId || (sectionStudents[0]?.id || '')
   );
 
+  useEffect(() => {
+    if (sectionStudents.length === 0) {
+      setActiveStudentId('');
+      return;
+    }
+    if (!sectionStudents.some(s => s.id === activeStudentId)) {
+      setActiveStudentId(sectionStudents[0].id);
+    }
+  }, [sectionStudents, activeStudentId]);
+
   // Current classroom teacher
   const currentTeacher = useMemo(() => {
     return state.teachers.find(
-      t => t.grade === selectedGrade && t.section === selectedSection
+      t => t.grade === selectedGrade && t.section.toUpperCase() === selectedSection.toUpperCase()
     );
   }, [state.teachers, selectedGrade, selectedSection]);
 
@@ -155,21 +174,21 @@ export const QualitativeObservations: React.FC<QualitativeObservationsProps> = (
   }, [sectionStudents, state.evaluations, currentPeriod]);
 
   // Navigation index for all classrooms
-  const currentSectionIndex = ALL_SECTIONS.findIndex(
+  const currentSectionIndex = navigableClassrooms.findIndex(
     s => s.grade === selectedGrade && s.section === selectedSection
   );
 
   const handlePrevSection = () => {
     if (currentSectionIndex > 0) {
-      const prev = ALL_SECTIONS[currentSectionIndex - 1];
+      const prev = navigableClassrooms[currentSectionIndex - 1];
       onGradeChange?.(prev.grade);
       onSectionChange?.(prev.section);
     }
   };
 
   const handleNextSection = () => {
-    if (currentSectionIndex < ALL_SECTIONS.length - 1) {
-      const next = ALL_SECTIONS[currentSectionIndex + 1];
+    if (currentSectionIndex >= 0 && currentSectionIndex < navigableClassrooms.length - 1) {
+      const next = navigableClassrooms[currentSectionIndex + 1];
       onGradeChange?.(next.grade);
       onSectionChange?.(next.section);
     }
@@ -257,6 +276,9 @@ export const QualitativeObservations: React.FC<QualitativeObservationsProps> = (
 
   // Phrase Bank filters for single mode
   const [phraseGradeFilter, setPhraseGradeFilter] = useState<string>(selectedGrade);
+  useEffect(() => {
+    setPhraseGradeFilter(selectedGrade);
+  }, [selectedGrade]);
   const [phraseDomainFilter, setPhraseDomainFilter] = useState<string>('all');
   const [phraseTypeFilter, setPhraseTypeFilter] = useState<'all' | 'strength' | 'recommendation'>('all');
   const [phraseSearchQuery, setPhraseSearchQuery] = useState<string>('');
@@ -512,45 +534,62 @@ export const QualitativeObservations: React.FC<QualitativeObservationsProps> = (
         <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200/80">
           
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-slate-500 font-bold uppercase text-[10px] tracking-wider">Navegar Aulas:</span>
-            
-            {/* Grade Pills */}
-            {(['Prekínder', 'Kínder', 'Preprimario'] as GradeLevel[]).map(g => (
-              <button
-                key={g}
-                onClick={() => onGradeChange?.(g)}
-                className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
-                  selectedGrade === g
-                    ? 'bg-teal-800 text-white shadow-xs'
-                    : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-                }`}
-              >
-                {g}
-              </button>
-            ))}
+            <span className="text-slate-500 font-bold uppercase text-[10px] tracking-wider">
+              {isDocente ? 'Mis Aulas:' : 'Navegar Aulas:'}
+            </span>
 
-            <span className="text-slate-300">|</span>
-
-            {/* Section Pills */}
-            {(['A', 'B', 'C'] as const).map(sec => {
-              // Check if this section exists for selectedGrade
-              const exists = state.students.some(s => s.grade === selectedGrade && s.section === sec);
-              if (!exists) return null;
-
-              return (
+            {isDocente ? (
+              navigableClassrooms.map(c => (
                 <button
-                  key={sec}
-                  onClick={() => onSectionChange?.(sec)}
+                  key={`${c.grade}-${c.section}`}
+                  onClick={() => {
+                    onGradeChange?.(c.grade);
+                    onSectionChange?.(c.section);
+                  }}
                   className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
-                    selectedSection === sec
-                      ? 'bg-indigo-700 text-white shadow-xs'
+                    selectedGrade === c.grade && selectedSection === c.section
+                      ? 'bg-teal-800 text-white shadow-xs'
                       : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
                   }`}
                 >
-                  Sección {sec}
+                  {c.grade} "{c.section}"
                 </button>
-              );
-            })}
+              ))
+            ) : (
+              <>
+                {/* Dynamic Grade Pills */}
+                {availableGrades.map(g => (
+                  <button
+                    key={g}
+                    onClick={() => onGradeChange?.(g)}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
+                      selectedGrade === g
+                        ? 'bg-teal-800 text-white shadow-xs'
+                        : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                    }`}
+                  >
+                    {g}
+                  </button>
+                ))}
+
+                <span className="text-slate-300">|</span>
+
+                {/* Dynamic Section Pills */}
+                {availableSections.map(sec => (
+                  <button
+                    key={sec}
+                    onClick={() => onSectionChange?.(sec)}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
+                      selectedSection === sec
+                        ? 'bg-indigo-700 text-white shadow-xs'
+                        : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                    }`}
+                  >
+                    Sección {sec}
+                  </button>
+                ))}
+              </>
+            )}
 
             <span className="text-slate-300">|</span>
 
@@ -567,26 +606,28 @@ export const QualitativeObservations: React.FC<QualitativeObservationsProps> = (
           </div>
 
           {/* Quick Classroom Prev / Next Arrows */}
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={handlePrevSection}
-              disabled={currentSectionIndex <= 0}
-              className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-30 disabled:pointer-events-none text-xs font-semibold text-slate-700 flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
-              title="Ir al aula anterior"
-            >
-              <ChevronLeft className="w-4 h-4 text-slate-500" />
-              <span className="hidden sm:inline">Aula Anterior</span>
-            </button>
-            <button
-              onClick={handleNextSection}
-              disabled={currentSectionIndex >= ALL_SECTIONS.length - 1}
-              className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-30 disabled:pointer-events-none text-xs font-semibold text-slate-700 flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
-              title="Ir a la siguiente aula"
-            >
-              <span className="hidden sm:inline">Siguiente Aula</span>
-              <ChevronRight className="w-4 h-4 text-slate-500" />
-            </button>
-          </div>
+          {navigableClassrooms.length > 1 && (
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={handlePrevSection}
+                disabled={currentSectionIndex <= 0}
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-30 disabled:pointer-events-none text-xs font-semibold text-slate-700 flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                title="Ir al aula anterior"
+              >
+                <ChevronLeft className="w-4 h-4 text-slate-500" />
+                <span className="hidden sm:inline">Aula Anterior</span>
+              </button>
+              <button
+                onClick={handleNextSection}
+                disabled={currentSectionIndex < 0 || currentSectionIndex >= navigableClassrooms.length - 1}
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-30 disabled:pointer-events-none text-xs font-semibold text-slate-700 flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                title="Ir a la siguiente aula"
+              >
+                <span className="hidden sm:inline">Siguiente Aula</span>
+                <ChevronRight className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
+          )}
 
         </div>
 

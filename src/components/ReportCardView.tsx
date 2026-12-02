@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   AppState, 
   Student, 
@@ -11,6 +11,7 @@ import {
   DOMAINS 
 } from '../data/minerdCurriculum';
 import { getStudentFamilyName } from '../utils/familyName';
+import { getTeacherActiveClassroom } from '../utils/classroomUtils';
 import { 
   Printer, 
   ChevronLeft, 
@@ -39,8 +40,11 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
   initialStudentId,
   onSelectStudent
 }) => {
-  const selectedGrade = (currentUser?.role === 'docente' && currentUser.grade) ? currentUser.grade : state.selectedGrade;
-  const selectedSection = (currentUser?.role === 'docente' && currentUser.section) ? currentUser.section : state.selectedSection;
+  const { grade: selectedGrade, section: selectedSection } = getTeacherActiveClassroom(
+    currentUser,
+    state.selectedGrade,
+    state.selectedSection
+  );
 
   const sectionStudents = useMemo(() => {
     return state.students
@@ -51,6 +55,18 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
   const [activeStudentId, setActiveStudentId] = useState<string>(
     initialStudentId || (sectionStudents[0]?.id || '')
   );
+
+  useEffect(() => {
+    if (sectionStudents.length === 0) {
+      setActiveStudentId('');
+      return;
+    }
+    if (initialStudentId && sectionStudents.some(s => s.id === initialStudentId)) {
+      setActiveStudentId(initialStudentId);
+    } else if (!sectionStudents.some(s => s.id === activeStudentId)) {
+      setActiveStudentId(sectionStudents[0].id);
+    }
+  }, [sectionStudents, initialStudentId, activeStudentId]);
 
   const [printMode, setPrintMode] = useState<'single' | 'batch'>('single');
 
@@ -173,6 +189,9 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
   }, [indicators, selectedGrade]);
 
   const getNextGradeTitle = (grade: GradeLevel) => {
+    if (grade === 'Párvulo I') return 'PÁRVULO II';
+    if (grade === 'Párvulo II') return 'PÁRVULO III';
+    if (grade === 'Párvulo III') return 'PREKÍNDER';
     if (grade === 'Prekínder') return 'KÍNDER';
     if (grade === 'Kínder') return 'PRE-PRIMARIO';
     if (grade === 'Preprimario') return 'PRIMERO (1ro) DE PRIMARIA';
@@ -180,6 +199,9 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
   };
 
   const getAgeDescriptor = (grade: GradeLevel) => {
+    if (grade === 'Párvulo I') return 'Niños y niñas de 1 año';
+    if (grade === 'Párvulo II') return 'Niños y niñas de 1 a 2 años';
+    if (grade === 'Párvulo III') return 'Niños y niñas de 2 años';
     if (grade === 'Prekínder') return 'Niños y niñas de 3 años';
     if (grade === 'Kínder') return 'Niños y niñas de 4 años';
     if (grade === 'Preprimario') return 'Niños y niñas de 5 años';
@@ -193,6 +215,8 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
     }
     return null;
   };
+
+  const usesCompactInterior = selectedGrade !== 'Kínder' && selectedGrade !== 'Preprimario';
 
   // Render a Single Report Card (Hoja 1 + Hoja 2)
   const renderReportCard = (student: Student) => {
@@ -208,7 +232,7 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
       ? { domainBg: 'bg-emerald-100', domainText: 'text-emerald-900', noteBg: 'bg-emerald-50', noteBorder: 'border-emerald-200' }
       : { domainBg: 'bg-sky-100', domainText: 'text-sky-900', noteBg: 'bg-amber-50', noteBorder: 'border-amber-200' };
 
-    const gradeCssClass = selectedGrade === 'Prekínder'
+    const gradeCssClass = usesCompactInterior
       ? 'grade-prekinder'
       : selectedGrade === 'Kínder'
       ? 'grade-kinder'
@@ -587,8 +611,8 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
             <div className="ambito-container">
               <div className="ambito-sidebar">
                 <div className="ambito-text">
-                  {selectedGrade === 'Prekínder' 
-                    ? 'Descubrimiento • Cognitivo • Comunicativo' 
+                  {usesCompactInterior
+                    ? 'Descubrimiento • Cognitivo • Comunicativo'
                     : 'Descubrimiento • Cognitivo'}
                 </div>
               </div>
@@ -615,8 +639,8 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
                   </thead>
                   <tbody>
                     {/* Groups by Domain */}
-                    {(selectedGrade === 'Prekínder' 
-                      ? ['descubrimiento', 'cognitivo', 'comunicativo'] 
+                    {(usesCompactInterior
+                      ? ['descubrimiento', 'cognitivo', 'comunicativo']
                       : ['descubrimiento', 'cognitivo']
                     ).map(domainId => {
                       const domain = DOMAINS.find(d => d.id === domainId);

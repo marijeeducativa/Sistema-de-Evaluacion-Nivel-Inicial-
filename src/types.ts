@@ -125,6 +125,11 @@ export interface CustomPhrase {
 
 export type UserRole = 'administrador' | 'coordinadora' | 'docente';
 
+export interface ClassroomAssignment {
+  grade: GradeLevel;
+  section: string;
+}
+
 export interface AppUser {
   id: string;
   email: string;
@@ -134,6 +139,7 @@ export interface AppUser {
   teacherId?: string;
   grade?: GradeLevel;
   section?: string;
+  extraClassrooms?: ClassroomAssignment[];
   phone?: string;
   avatarUrl?: string;
   lastLogin?: string;

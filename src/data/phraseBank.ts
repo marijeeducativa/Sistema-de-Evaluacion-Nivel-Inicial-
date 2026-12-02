@@ -624,5 +624,144 @@ export const PHRASE_BANK: SuggestedPhrase[] = [
     grade: 'Preprimario',
     text: 'Jugar a las rimas y trabalenguas para agilizar la articulación y discriminación auditiva antes del ingreso a Primaria.',
     tags: ['rimas', 'trabalenguas', 'discriminación auditiva', 'fonética']
+  },
+
+  // ==========================================
+  // 4. PÁRVULO III (2 AÑOS - PRIMER CICLO)
+  // ==========================================
+
+  // Socioemocional - Párvulo III - Fortalezas
+  {
+    id: 'p3-se-str-1',
+    domainId: 'socioemocional',
+    domainName: 'Dominio Socioemocional',
+    type: 'strength',
+    grade: 'Párvulo III',
+    text: '{nombre} se integra con alegría y tranquilidad a la rutina del aula, respondiendo a su nombre y mostrando afecto hacia sus maestras y compañeros.',
+    tags: ['rutina', 'nombre', 'afecto', 'seguridad', 'integración']
+  },
+  {
+    id: 'p3-se-str-2',
+    domainId: 'socioemocional',
+    domainName: 'Dominio Socioemocional',
+    type: 'strength',
+    grade: 'Párvulo III',
+    text: 'Muestra creciente autonomía en sus hábitos cotidianos, colaborando al alimentarse por sí mismo y al guardar los juguetes luego del juego.',
+    tags: ['autonomía', 'alimentarse', 'guardar juguetes', 'hábitos']
+  },
+  // Socioemocional - Párvulo III - Recomendaciones
+  {
+    id: 'p3-se-rec-1',
+    domainId: 'socioemocional',
+    domainName: 'Dominio Socioemocional',
+    type: 'recommendation',
+    grade: 'Párvulo III',
+    text: 'Fomentar en casa rutinas sencillas de autonomía acordes a sus 2 años, como guardar sus juguetes y expresar con calma lo que desea.',
+    tags: ['rutinas', 'autonomía', 'calma', 'turnos']
+  },
+
+  // Artístico - Párvulo III - Fortalezas
+  {
+    id: 'p3-art-str-1',
+    domainId: 'artistico',
+    domainName: 'Dominio Artístico y Creativo',
+    type: 'strength',
+    grade: 'Párvulo III',
+    text: 'Disfruta realizando garabatos libres con crayolas gruesas, manipulando masa blanda y moviendo su cuerpo al ritmo de canciones infantiles.',
+    tags: ['garabatos', 'masa', 'canciones', 'música', 'cuerpo']
+  },
+  // Artístico - Párvulo III - Recomendaciones
+  {
+    id: 'p3-art-rec-1',
+    domainId: 'artistico',
+    domainName: 'Dominio Artístico y Creativo',
+    type: 'recommendation',
+    grade: 'Párvulo III',
+    text: 'Ofrecer en el hogar crayolas gruesas, hojas amplias y canciones con gestos para estimular su expresión corporal y creativa.',
+    tags: ['crayolas', 'canciones', 'gestos', 'expresión']
+  },
+
+  // Psicomotor - Párvulo III - Fortalezas
+  {
+    id: 'p3-pm-str-1',
+    domainId: 'psicomotor',
+    domainName: 'Dominio Psicomotor y de Salud',
+    type: 'strength',
+    grade: 'Párvulo III',
+    text: 'Camina con estabilidad, participa activamente en juegos de pelota y disfruta apilando bloques y encajando piezas con buena coordinación.',
+    tags: ['camina', 'equilibrio', 'bloques', 'pelotas', 'pinza', 'higiene']
+  },
+  // Psicomotor - Párvulo III - Recomendaciones
+  {
+    id: 'p3-pm-rec-1',
+    domainId: 'psicomotor',
+    domainName: 'Dominio Psicomotor y de Salud',
+    type: 'recommendation',
+    grade: 'Párvulo III',
+    text: 'Estimular la motricidad gruesa y fina mediante juegos de lanzar pelotas blandas, apilar cubos y practicar el lavado de manos acompañado.',
+    tags: ['motricidad', 'pelotas', 'cubos', 'lavado de manos']
+  },
+
+  // Descubrimiento - Párvulo III - Fortalezas
+  {
+    id: 'p3-dm-str-1',
+    domainId: 'descubrimiento',
+    domainName: 'Dominio Descubrimiento del Mundo',
+    type: 'strength',
+    grade: 'Párvulo III',
+    text: 'Señala partes principales de su cuerpo y explora con curiosidad texturas, objetos y animales de su entorno inmediato.',
+    tags: ['cuerpo', 'texturas', 'animales', 'entorno', 'curiosidad']
+  },
+  // Descubrimiento - Párvulo III - Recomendaciones
+  {
+    id: 'p3-dm-rec-1',
+    domainId: 'descubrimiento',
+    domainName: 'Dominio Descubrimiento del Mundo',
+    type: 'recommendation',
+    grade: 'Párvulo III',
+    text: 'Aprovechar el baño y el juego diario para nombrar partes del cuerpo y explorar objetos seguros de distintas texturas.',
+    tags: ['partes del cuerpo', 'texturas', 'exploración']
+  },
+
+  // Cognitivo - Párvulo III - Fortalezas
+  {
+    id: 'p3-cog-str-1',
+    domainId: 'cognitivo',
+    domainName: 'Dominio Cognitivo',
+    type: 'strength',
+    grade: 'Párvulo III',
+    text: 'Empareja objetos por color básico, arma encajes sencillos y comprende nociones espaciales simples como adentro-afuera y grande-pequeño.',
+    tags: ['colores', 'encajes', 'rompecabezas', 'grande', 'pequeño', 'adentro']
+  },
+  // Cognitivo - Párvulo III - Recomendaciones
+  {
+    id: 'p3-cog-rec-1',
+    domainId: 'cognitivo',
+    domainName: 'Dominio Cognitivo',
+    type: 'recommendation',
+    grade: 'Párvulo III',
+    text: 'Jugar en casa a clasificar objetos grandes y pequeños, meter y sacar piezas en recipientes y armar rompecabezas de 2 a 4 piezas.',
+    tags: ['clasificar', 'tamaños', 'rompecabezas', 'nociones']
+  },
+
+  // Comunicativo - Párvulo III - Fortalezas
+  {
+    id: 'p3-com-str-1',
+    domainId: 'comunicativo',
+    domainName: 'Dominio Comunicativo',
+    type: 'strength',
+    grade: 'Párvulo III',
+    text: 'Comprende mandatos sencillos de la rutina, nombra objetos familiares en láminas y comunica sus necesidades con frases cortas y gestos claros.',
+    tags: ['mandatos', 'frases cortas', 'imágenes', 'cuentos', 'palabras']
+  },
+  // Comunicativo - Párvulo III - Recomendaciones
+  {
+    id: 'p3-com-rec-1',
+    domainId: 'comunicativo',
+    domainName: 'Dominio Comunicativo',
+    type: 'recommendation',
+    grade: 'Párvulo III',
+    text: 'Conversar hablándole claro, leer cuentos breves ilustrados antes de dormir y motivarle a pedir las cosas nombrando lo que desea.',
+    tags: ['lenguaje', 'cuentos ilustrados', 'vocabulario', 'hablar']
   }
 ];

@@ -1358,8 +1358,251 @@ export const PREPRIMARIO_INDICATORS: Indicator[] = [
   }
 ];
 
+// Indicators for Párvulo III (2 Años - Primer Ciclo MINERD)
+export const PARVULO_III_INDICATORS: Indicator[] = [
+  // Dominio Socioemocional (Dimensión Socioafectiva)
+  {
+    id: 'p3-se-1',
+    code: 'SE-1',
+    domainId: 'socioemocional',
+    grade: 'Párvulo III',
+    text: 'Se separa progresivamente de sus familiares con tranquilidad al llegar al centro educativo y participa en la rutina diaria.',
+    shortText: 'Se integra con seguridad a la rutina del aula.'
+  },
+  {
+    id: 'p3-se-2',
+    code: 'SE-2',
+    domainId: 'socioemocional',
+    grade: 'Párvulo III',
+    text: 'Reconoce su nombre cuando lo llaman y señala sus pertenencias u objetos personales.',
+    shortText: 'Reconoce su nombre y sus pertenencias.'
+  },
+  {
+    id: 'p3-se-3',
+    code: 'SE-3',
+    domainId: 'socioemocional',
+    grade: 'Párvulo III',
+    text: 'Expresa afecto, alegría o agrado hacia sus educadoras y compañeros mediante gestos, abrazos o palabras.',
+    shortText: 'Expresa afecto y alegría hacia educadoras y pares.'
+  },
+  {
+    id: 'p3-se-4',
+    code: 'SE-4',
+    domainId: 'socioemocional',
+    grade: 'Párvulo III',
+    text: 'Muestra autonomía progresiva en actividades cotidianas como alimentarse por sí solo y guardar juguetes con apoyo.',
+    shortText: 'Muestra autonomía al comer y guardar juguetes.'
+  },
+  {
+    id: 'p3-se-5',
+    code: 'SE-5',
+    domainId: 'socioemocional',
+    grade: 'Párvulo III',
+    text: 'Comienza a respetar acuerdos sencillos de convivencia y espera brevemente su turno en el juego acompañado.',
+    shortText: 'Acepta normas sencillas y turnos con acompañamiento.'
+  },
+
+  // Dominio Artístico y Creativo
+  {
+    id: 'p3-art-1',
+    code: 'ART-1',
+    domainId: 'artistico',
+    grade: 'Párvulo III',
+    text: 'Realiza garabatos libres y trazos espontáneos utilizando crayolas gruesas o pintura dactilar.',
+    shortText: 'Realiza garabatos libres con crayola o pintura.'
+  },
+  {
+    id: 'p3-art-2',
+    code: 'ART-2',
+    domainId: 'artistico',
+    grade: 'Párvulo III',
+    text: 'Manipula y explora materiales plásticos como masa blanda, papel y colores primarios.',
+    shortText: 'Explora masa blanda, papel y colores básicos.'
+  },
+  {
+    id: 'p3-art-3',
+    code: 'ART-3',
+    domainId: 'artistico',
+    grade: 'Párvulo III',
+    text: 'Disfruta cantos infantiles, rimas y responde moviendo su cuerpo al escuchar música o palmas.',
+    shortText: 'Disfruta canciones infantiles moviendo su cuerpo.'
+  },
+  {
+    id: 'p3-art-4',
+    code: 'ART-4',
+    domainId: 'artistico',
+    grade: 'Párvulo III',
+    text: 'Imita gestos, sonidos de animales y acciones cotidianas en juegos simbólicos sencillos.',
+    shortText: 'Imita sonidos y acciones en juegos simbólicos.'
+  },
+
+  // Dominio Psicomotor y de Salud (Dimensión Motora y Cuidado)
+  {
+    id: 'p3-pm-1',
+    code: 'PM-1',
+    domainId: 'psicomotor',
+    grade: 'Párvulo III',
+    text: 'Camina con estabilidad y corre con mayor coordinación evitando obstáculos sencillos.',
+    shortText: 'Camina con estabilidad y corre evitando obstáculos.'
+  },
+  {
+    id: 'p3-pm-2',
+    code: 'PM-2',
+    domainId: 'psicomotor',
+    grade: 'Párvulo III',
+    text: 'Sube y baja escalones o rampas pequeñas alternando pies o con mínimo apoyo del adulto.',
+    shortText: 'Sube y baja escalones manteniendo equilibrio.'
+  },
+  {
+    id: 'p3-pm-3',
+    code: 'PM-3',
+    domainId: 'psicomotor',
+    grade: 'Párvulo III',
+    text: 'Lanza y patea pelotas grandes hacia adelante manteniendo el equilibrio corporal.',
+    shortText: 'Lanza y patea pelotas manteniendo el equilibrio.'
+  },
+  {
+    id: 'p3-pm-4',
+    code: 'PM-4',
+    domainId: 'psicomotor',
+    grade: 'Párvulo III',
+    text: 'Apila bloques o cubos pequeños, ensarta piezas grandes y pasa páginas gruesas de un cuento.',
+    shortText: 'Apila bloques, ensarta piezas y pasa páginas.'
+  },
+  {
+    id: 'p3-pm-5',
+    code: 'PM-5',
+    domainId: 'psicomotor',
+    grade: 'Párvulo III',
+    text: 'Colabora en hábitos básicos de higiene como lavarse y secarse las manos con guía del adulto.',
+    shortText: 'Colabora al lavarse y secarse las manos.'
+  },
+
+  // Dominio Descubrimiento del Mundo
+  {
+    id: 'p3-dm-1',
+    code: 'DM-1',
+    domainId: 'descubrimiento',
+    grade: 'Párvulo III',
+    text: 'Identifica y señala partes principales de su cuerpo (cabeza, manos, ojos, nariz, pies) cuando se le solicita.',
+    shortText: 'Señala partes principales de su propio cuerpo.'
+  },
+  {
+    id: 'p3-dm-2',
+    code: 'DM-2',
+    domainId: 'descubrimiento',
+    grade: 'Párvulo III',
+    text: 'Explora con curiosidad objetos y materiales del entorno reconociendo texturas (suave, duro) y temperaturas.',
+    shortText: 'Explora objetos reconociendo texturas básicas.'
+  },
+  {
+    id: 'p3-dm-3',
+    code: 'DM-3',
+    domainId: 'descubrimiento',
+    grade: 'Párvulo III',
+    text: 'Reconoce animales, plantas y elementos familiares de su entorno inmediato en láminas o en el patio.',
+    shortText: 'Reconoce animales y plantas de su entorno.'
+  },
+  {
+    id: 'p3-dm-4',
+    code: 'DM-4',
+    domainId: 'descubrimiento',
+    grade: 'Párvulo III',
+    text: 'Muestra cuidado y respeto hacia las plantas, animales y materiales del aula con orientación.',
+    shortText: 'Cuida materiales, plantas y espacios del aula.'
+  },
+
+  // Dominio Cognitivo (Dimensión Cognoscitiva)
+  {
+    id: 'p3-cog-1',
+    code: 'COG-1',
+    domainId: 'cognitivo',
+    grade: 'Párvulo III',
+    text: 'Agrupa y empareja objetos iguales por color básico o forma sencilla mediante el juego manipulativo.',
+    shortText: 'Agrupa objetos por color o forma básica.'
+  },
+  {
+    id: 'p3-cog-2',
+    code: 'COG-2',
+    domainId: 'cognitivo',
+    grade: 'Párvulo III',
+    text: 'Distingue nociones básicas de tamaño y cantidad (grande-pequeño, mucho-poco, uno-varios).',
+    shortText: 'Distingue grande-pequeño y mucho-poco.'
+  },
+  {
+    id: 'p3-cog-3',
+    code: 'COG-3',
+    domainId: 'cognitivo',
+    grade: 'Párvulo III',
+    text: 'Completa rompecabezas sencillos de 2 a 4 piezas y juegos de encaje por forma.',
+    shortText: 'Arma encajes y rompecabezas de 2 a 4 piezas.'
+  },
+  {
+    id: 'p3-cog-4',
+    code: 'COG-4',
+    domainId: 'cognitivo',
+    grade: 'Párvulo III',
+    text: 'Comprende relaciones espaciales simples como adentro-afuera y arriba-abajo al manipular objetos.',
+    shortText: 'Comprende nociones adentro-afuera y arriba-abajo.'
+  },
+  {
+    id: 'p3-cog-5',
+    code: 'COG-5',
+    domainId: 'cognitivo',
+    grade: 'Párvulo III',
+    text: 'Anticipa momentos de la rutina diaria a partir de señales, canciones o imágenes conocidas.',
+    shortText: 'Anticipa momentos de la rutina diaria del aula.'
+  },
+
+  // Dominio Comunicativo (Dimensión del Lenguaje)
+  {
+    id: 'p3-com-1',
+    code: 'COM-1',
+    domainId: 'comunicativo',
+    grade: 'Párvulo III',
+    text: 'Comprende y ejecuta mandatos verbales sencillos de uno o dos pasos en situaciones cotidianas.',
+    shortText: 'Comprende y sigue mandatos verbales sencillos.'
+  },
+  {
+    id: 'p3-com-2',
+    code: 'COM-2',
+    domainId: 'comunicativo',
+    grade: 'Párvulo III',
+    text: 'Comunica sus deseos, necesidades e ideas combinando gestos y frases cortas de dos o tres palabras.',
+    shortText: 'Comunica necesidades con frases cortas y gestos.'
+  },
+  {
+    id: 'p3-com-3',
+    code: 'COM-3',
+    domainId: 'comunicativo',
+    grade: 'Párvulo III',
+    text: 'Nombra objetos, personas familiares y acciones conocidas al observar imágenes o cuentos ilustrados.',
+    shortText: 'Nombra objetos y personas al observar imágenes.'
+  },
+  {
+    id: 'p3-com-4',
+    code: 'COM-4',
+    domainId: 'comunicativo',
+    grade: 'Párvulo III',
+    text: 'Escucha con atención cuentos breves, rimas y canciones señalando ilustraciones de su interés.',
+    shortText: 'Escucha cuentos breves señalando ilustraciones.'
+  },
+  {
+    id: 'p3-com-5',
+    code: 'COM-5',
+    domainId: 'comunicativo',
+    grade: 'Párvulo III',
+    text: 'Responde con palabras o gestos a preguntas simples ("¿qué es?", "¿dónde está?") durante conversaciones guiadas.',
+    shortText: 'Responde a preguntas simples con palabras/gestos.'
+  }
+];
+
 export function getIndicatorsByGrade(grade: GradeLevel): Indicator[] {
   switch (grade) {
+    case 'Párvulo I':
+    case 'Párvulo II':
+    case 'Párvulo III':
+      return PARVULO_III_INDICATORS;
     case 'Prekínder':
       return PREKINDER_INDICATORS;
     case 'Kínder':
@@ -1367,6 +1610,6 @@ export function getIndicatorsByGrade(grade: GradeLevel): Indicator[] {
     case 'Preprimario':
       return PREPRIMARIO_INDICATORS;
     default:
-      return PREPRIMARIO_INDICATORS;
+      return PREKINDER_INDICATORS;
   }
 }

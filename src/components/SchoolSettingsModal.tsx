@@ -10,7 +10,7 @@ import {
 } from '../types';
 import { runCronMaintenanceTask } from '../services/supabaseService';
 import { exportStateAsJson, exportSectionStateAsJson } from '../services/storage';
-import { getTeacherActiveClassroom } from '../utils/classroomUtils';
+import { getTeacherActiveClassroom, userHasAccessToClassroom } from '../utils/classroomUtils';
 import { 
   X, 
   Upload, 
@@ -65,7 +65,7 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
   const [schoolData, setSchoolData] = useState<SchoolInfo>({ ...state.schoolInfo });
   const [supabaseData, setSupabaseData] = useState<SupabaseConfig>({ 
     ...state.supabaseConfig,
-    cronFrequency: state.supabaseConfig.cronFrequency || 'every_5_min',
+    cronFrequency: state.supabaseConfig.cronFrequency || 'daily',
     cronTask: state.supabaseConfig.cronTask || 'keep_alive',
     executionLogs: state.supabaseConfig.executionLogs || []
   });
@@ -77,9 +77,15 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
     if (isOpen) {
       setActiveTab(isDocente ? 'backup' : 'supabase');
       setSchoolData({ ...state.schoolInfo });
+      setSupabaseData({
+        ...state.supabaseConfig,
+        cronFrequency: state.supabaseConfig.cronFrequency || 'daily',
+        cronTask: state.supabaseConfig.cronTask || 'keep_alive',
+        executionLogs: state.supabaseConfig.executionLogs || []
+      });
       setLogoPreview(state.schoolInfo.logoBase64);
     }
-  }, [isOpen, isDocente, state.schoolInfo]);
+  }, [isOpen, isDocente, state.schoolInfo, state.supabaseConfig]);
 
   if (!isOpen) return null;
 
@@ -140,32 +146,48 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
     onSaveSupabaseConfig(updated);
   };
 
-  // JSON Import
+  // JSON Import (supports both full center backups and single-section teacher backups without overwriting other aulas/config)
   const handleFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        try {
-          const parsed = JSON.parse(evt.target?.result as string);
-          if (parsed.students && parsed.evaluations && parsed.schoolInfo) {
-            if (isDocente && onImportTeacherSectionJson) {
-              onImportTeacherSectionJson(parsed, teacherGrade, teacherSection);
-              alert(`¡Copia de seguridad de ${teacherGrade} "${teacherSection}" restaurada con éxito!`);
-            } else {
-              onImportJson(parsed);
-              alert('¡Copia de seguridad importada con éxito!');
-            }
-            onClose();
-          } else {
-            alert('El archivo no contiene una estructura válida de evaluación MINERD.');
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.target?.result as string);
+        const isSectionBackup = Boolean(parsed?.grade && parsed?.section && parsed?.evaluations);
+        const isFullBackup = Boolean(!isSectionBackup && parsed?.students && parsed?.evaluations && parsed?.schoolInfo);
+
+        if (isSectionBackup && onImportTeacherSectionJson) {
+          const targetGrade = parsed.grade as GradeLevel;
+          const targetSection = String(parsed.section).trim().toUpperCase();
+
+          if (isDocente && !userHasAccessToClassroom(currentUser, targetGrade, targetSection)) {
+            alert(`Este respaldo pertenece a ${targetGrade} "${targetSection}", aula a la que no tienes acceso asignado.`);
+            return;
           }
-        } catch (err) {
-          alert('Error al procesar el archivo JSON: formato incorrecto.');
+
+          onImportTeacherSectionJson(parsed, targetGrade, targetSection);
+          alert(`¡Respaldo de ${targetGrade} "${targetSection}" fusionado con éxito! Las evaluaciones se están subiendo a la nube sin afectar otras aulas ni la configuración.`);
+          onClose();
+        } else if (isFullBackup) {
+          if (isDocente && onImportTeacherSectionJson) {
+            onImportTeacherSectionJson(parsed, teacherGrade, teacherSection);
+            alert(`¡Copia de seguridad de ${teacherGrade} "${teacherSection}" restaurada y enviada a la nube con éxito!`);
+          } else {
+            onImportJson(parsed);
+            alert('¡Copia de seguridad completa importada y sincronizada con éxito!');
+          }
+          onClose();
+        } else {
+          alert('El archivo no contiene una estructura válida de evaluación MINERD.');
         }
-      };
-      reader.readAsText(file);
-    }
+      } catch {
+        alert('Error al procesar el archivo JSON: formato incorrecto.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   const getTaskLabel = (task: CronTaskType) => {

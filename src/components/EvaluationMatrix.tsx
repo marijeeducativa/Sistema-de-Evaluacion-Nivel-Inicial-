@@ -80,6 +80,9 @@ interface EvaluationMatrixProps {
   onNavigateToBulletin: (studentId: string) => void;
   onAddCustomPhrase?: (phrase: CustomPhrase) => void;
   onOpenMoveStudent?: (studentId: string) => void;
+  cloudSyncStatus?: 'idle' | 'saving' | 'synced' | 'error';
+  pendingSyncCount?: number;
+  onManualCloudSync?: () => void;
 }
 
 export const EvaluationMatrix: React.FC<EvaluationMatrixProps> = ({
@@ -91,7 +94,10 @@ export const EvaluationMatrix: React.FC<EvaluationMatrixProps> = ({
   onUpdateObservations,
   onUpdateAttendance,
   onNavigateToBulletin,
-  onOpenMoveStudent
+  onOpenMoveStudent,
+  cloudSyncStatus = 'synced',
+  pendingSyncCount = 0,
+  onManualCloudSync
 }) => {
   const { grade: selectedGrade, section: selectedSection } = getTeacherActiveClassroom(
     currentUser,
@@ -230,7 +236,7 @@ export const EvaluationMatrix: React.FC<EvaluationMatrixProps> = ({
     const currentVal = currentStudentEvals?.[period]?.scores[indicatorId] || '';
     const nextVal = currentVal === targetVal ? '' : targetVal;
     onUpdateScore(currentStudent.id, indicatorId, nextVal, period);
-    setLastSavedMessage(`Autoguardado ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`);
+    setLastSavedMessage(`Guardado local ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`);
   };
 
   // Observations for active obsPeriod
@@ -550,10 +556,33 @@ export const EvaluationMatrix: React.FC<EvaluationMatrixProps> = ({
           </button>
         </div>
 
-        {/* Auto-save notification */}
-        <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
-          <Save className="w-3.5 h-3.5 text-emerald-600" />
-          <span>{lastSavedMessage}</span>
+        {/* Real Cloud Auto-Save Status */}
+        <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-medium">
+          {cloudSyncStatus === 'saving' ? (
+            <span className="flex items-center gap-1.5 text-amber-700 font-semibold">
+              <Save className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
+              <span>Guardando en la nube...</span>
+            </span>
+          ) : cloudSyncStatus === 'error' || pendingSyncCount > 0 ? (
+            <button
+              type="button"
+              onClick={onManualCloudSync}
+              className="flex items-center gap-1.5 text-rose-700 hover:text-rose-900 font-semibold underline-offset-2 hover:underline cursor-pointer"
+              title="Haz clic para reintentar la subida a Supabase"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+              <span>
+                {cloudSyncStatus === 'error'
+                  ? `Error al subir a la nube (${pendingSyncCount || 1} pend.) · Reintentar`
+                  : `Pendiente de subir (${pendingSyncCount}) · Subir ahora`}
+              </span>
+            </button>
+          ) : (
+            <span className="flex items-center gap-1.5 text-slate-500">
+              <Save className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Sincronizado en la nube ✓ · {lastSavedMessage}</span>
+            </span>
+          )}
         </div>
 
       </div>

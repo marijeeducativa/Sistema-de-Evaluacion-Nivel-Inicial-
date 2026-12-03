@@ -66,6 +66,7 @@ interface HeaderProps {
   onOpenMoveStudent?: () => void;
   onOpenBulkObservations?: () => void;
   cloudSyncStatus?: 'idle' | 'saving' | 'synced' | 'error';
+  pendingSyncCount?: number;
   lastCloudSyncTime?: string;
   onManualCloudSync?: () => void;
 }
@@ -91,6 +92,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenMoveStudent,
   onOpenBulkObservations,
   cloudSyncStatus = 'synced',
+  pendingSyncCount = 0,
   lastCloudSyncTime = '',
   onManualCloudSync
 }) => {
@@ -242,20 +244,40 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {/* Supabase Auto-Sync Pill (Visible for all roles so teachers can see save status) */}
+            {/* Supabase Auto-Sync Pill (Visible for all roles so teachers can see exact save status) */}
             <button
               onClick={onManualCloudSync || onOpenSettings}
-              title={cloudSyncStatus === 'saving' ? 'Guardando en la nube...' : 'Sincronizar con Supabase'}
+              title={
+                cloudSyncStatus === 'saving'
+                  ? 'Guardando evaluaciones en Supabase...'
+                  : cloudSyncStatus === 'error'
+                  ? `Error al subir ${pendingSyncCount > 0 ? `${pendingSyncCount} cambio(s)` : 'cambios'} a Supabase. Haz clic para reintentar.`
+                  : pendingSyncCount > 0
+                  ? `${pendingSyncCount} estudiante(s) con cambios locales pendientes por subir. Haz clic para subir ahora.`
+                  : lastCloudSyncTime
+                  ? `Sincronizado con la nube (${lastCloudSyncTime}). Haz clic para actualizar.`
+                  : 'Sincronizar con Supabase'
+              }
               className={`${
                 cloudSyncStatus === 'saving'
                   ? 'bg-amber-600 text-white animate-pulse'
                   : cloudSyncStatus === 'error'
-                  ? 'bg-rose-700 text-white'
+                  ? 'bg-rose-700 hover:bg-rose-600 text-white'
+                  : pendingSyncCount > 0
+                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
                   : 'bg-teal-700/80 hover:bg-teal-600 text-white'
               } px-2.5 py-1 rounded-full font-medium flex items-center gap-1.5 transition-all cursor-pointer`}
             >
               <RefreshCw className={`w-3 h-3 ${cloudSyncStatus === 'saving' ? 'animate-spin' : ''}`} />
-              <span>{cloudSyncStatus === 'saving' ? 'Guardando...' : cloudSyncStatus === 'error' ? 'Reintentar Nube' : 'Nube'}</span>
+              <span>
+                {cloudSyncStatus === 'saving'
+                  ? 'Guardando...'
+                  : cloudSyncStatus === 'error'
+                  ? `Reintentar (${pendingSyncCount > 0 ? pendingSyncCount : '!'})`
+                  : pendingSyncCount > 0
+                  ? `Pendiente (${pendingSyncCount})`
+                  : `Nube${lastCloudSyncTime ? ' ✓' : ''}`}
+              </span>
             </button>
 
             {/* User Profile Pill */}

@@ -95,6 +95,7 @@ export async function pingSupabase(config: SupabaseConfig): Promise<PingResult> 
 
 export interface SyncMergeOptions {
   dirtyStudentIds?: Set<string>;
+  dirtyPeriodKeys?: Set<string>;
   forceOverwriteStructural?: boolean;
   skipPreMerge?: boolean;
 }
@@ -165,7 +166,8 @@ export async function syncStateToSupabase(
         const mergedEvaluations = mergeEvaluations(
           cloud.evaluations || {},
           state.evaluations || {},
-          options?.dirtyStudentIds
+          options?.dirtyStudentIds,
+          options?.dirtyPeriodKeys
         );
 
         const useLocalStructural = Boolean(options?.forceOverwriteStructural);
@@ -211,7 +213,7 @@ export async function syncStateToSupabase(
     };
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
 
     const response = await fetch(`${endpoint}?on_conflict=id`, {
       method: 'POST',
@@ -219,7 +221,7 @@ export async function syncStateToSupabase(
         'apikey': supabaseConfig.anonKey.trim(),
         'Authorization': `Bearer ${supabaseConfig.anonKey.trim()}`,
         'Content-Type': 'application/json',
-        'Prefer': 'resolution=merge-duplicates'
+        'Prefer': 'resolution=merge-duplicates,return=minimal'
       },
       body: JSON.stringify(payload),
       signal: controller.signal
@@ -273,7 +275,7 @@ export async function fetchLatestStateFromSupabase(
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
 
     const headers = {
       'apikey': config.anonKey.trim(),
@@ -315,7 +317,8 @@ export async function fetchLatestStateFromSupabase(
       return { success: false, notFound: true, message: 'No hay registros en Supabase todavía.' };
     } else {
       clearTimeout(timeoutId);
-      return { success: false, message: `Error al consultar Supabase (HTTP ${response.status})` };
+      const errText = await response.text().catch(() => '');
+      return { success: false, message: `Error al consultar Supabase (HTTP ${response.status}): ${errText || response.statusText}` };
     }
   } catch (err: any) {
     return { success: false, message: `Error de red al consultar Supabase: ${err?.message}` };

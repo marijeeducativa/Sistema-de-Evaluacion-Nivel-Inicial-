@@ -4,6 +4,57 @@ import { INITIAL_USERS } from '../data/initialUsers';
 import { extractFamilyName } from '../utils/familyName';
 
 const STORAGE_KEY = 'minerd_evaluacion_periodica_oficial_v3';
+const PENDING_SYNC_KEY = 'minerd_pending_sync_v1';
+
+export interface PendingSyncState {
+  dirtyStudentIds: string[];
+  dirtyPeriodKeys: string[];
+  hasStructuralEdits: boolean;
+}
+
+export function loadPendingSync(): PendingSyncState {
+  if (typeof window === 'undefined') {
+    return { dirtyStudentIds: [], dirtyPeriodKeys: [], hasStructuralEdits: false };
+  }
+  try {
+    const raw = localStorage.getItem(PENDING_SYNC_KEY);
+    if (!raw) {
+      return { dirtyStudentIds: [], dirtyPeriodKeys: [], hasStructuralEdits: false };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      dirtyStudentIds: Array.isArray(parsed.dirtyStudentIds) ? parsed.dirtyStudentIds : [],
+      dirtyPeriodKeys: Array.isArray(parsed.dirtyPeriodKeys) ? parsed.dirtyPeriodKeys : [],
+      hasStructuralEdits: Boolean(parsed.hasStructuralEdits)
+    };
+  } catch {
+    return { dirtyStudentIds: [], dirtyPeriodKeys: [], hasStructuralEdits: false };
+  }
+}
+
+export function savePendingSync(pending: PendingSyncState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (
+      pending.dirtyStudentIds.length === 0 &&
+      pending.dirtyPeriodKeys.length === 0 &&
+      !pending.hasStructuralEdits
+    ) {
+      localStorage.removeItem(PENDING_SYNC_KEY);
+      return;
+    }
+    localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify(pending));
+  } catch (error) {
+    console.error('Error saving pending sync state:', error);
+  }
+}
+
+export function clearPendingSync(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(PENDING_SYNC_KEY);
+  } catch {}
+}
 
 export const DEFAULT_SUPABASE_URL = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) 
   ? String(import.meta.env.VITE_SUPABASE_URL) 
@@ -201,12 +252,13 @@ export function exportSectionStateAsJson(state: AppState, grade: string, section
 export function mergeEvaluations(
   cloudEvals: Record<string, StudentEvaluationRecord> = {},
   localEvals: Record<string, StudentEvaluationRecord> = {},
-  dirtyStudentIds?: Set<string>
+  dirtyStudentIds?: Set<string>,
+  dirtyPeriodKeys?: Set<string>
 ): Record<string, StudentEvaluationRecord> {
   const merged: Record<string, StudentEvaluationRecord> = { ...cloudEvals };
 
   Object.keys(localEvals || {}).forEach(studentId => {
-    const isDirty = dirtyStudentIds?.has(studentId) ?? false;
+    const isStudentDirty = dirtyStudentIds?.has(studentId) ?? false;
 
     if (!merged[studentId]) {
       merged[studentId] = localEvals[studentId];
@@ -217,6 +269,10 @@ export function mergeEvaluations(
     periods.forEach(p => {
       const localPeriod = localEvals[studentId]?.[p];
       const cloudPeriod = merged[studentId]?.[p];
+      const hasGranularDirty = dirtyPeriodKeys !== undefined && dirtyPeriodKeys.size > 0;
+      const isPeriodDirty =
+        (dirtyPeriodKeys?.has(`${studentId}|||${p}`) ?? false) ||
+        (!hasGranularDirty && isStudentDirty);
 
       if (!cloudPeriod && localPeriod) {
         merged[studentId] = {
@@ -236,13 +292,14 @@ export function mergeEvaluations(
         const localHasObs = !!(localPeriod.observations?.strengths?.trim() || localPeriod.observations?.recommendations?.trim());
         const cloudHasObs = !!(cloudPeriod.observations?.strengths?.trim() || cloudPeriod.observations?.recommendations?.trim());
 
-        // If this browser explicitly edited this student in this session and its timestamp is >= cloud, trust localPeriod
-        if (isDirty && localTime >= cloudTime) {
+        // If this browser explicitly edited this student+period (even if device clock is slightly behind), trust localPeriod
+        if (isPeriodDirty && (dirtyPeriodKeys?.has(`${studentId}|||${p}`) || localTime >= cloudTime)) {
           merged[studentId] = {
             ...merged[studentId],
             [p]: {
               ...localPeriod,
-              isCompleted: !!(localPeriod.observations?.strengths?.trim() && localPeriod.observations?.recommendations?.trim())
+              isCompleted: !!(localPeriod.observations?.strengths?.trim() && localPeriod.observations?.recommendations?.trim()),
+              updatedAt: localTime > cloudTime ? localPeriod.updatedAt : new Date(Math.max(Date.now(), cloudTime + 1)).toISOString()
             }
           };
           return;
@@ -260,6 +317,8 @@ export function mergeEvaluations(
           const cloudVal = mergedScores[k];
           if (localVal && (!cloudVal || localTime > cloudTime)) {
             mergedScores[k] = localVal;
+          } else if (localTime > cloudTime && !localVal && cloudVal && isPeriodDirty) {
+            mergedScores[k] = '';
           }
         });
 
@@ -291,4 +350,77 @@ export function mergeEvaluations(
   });
 
   return merged;
+}
+
+/**
+ * Detects any student/period where the merged (local+cloud) evaluations contain
+ * newer timestamps or populated scores/observations that are missing or stale in Supabase.
+ * Allows self-healing auto-push if a teacher's device previously failed to upload or closed mid-save.
+ */
+export function findUnsyncedEvaluationKeys(
+  cloudEvals: Record<string, StudentEvaluationRecord> = {},
+  mergedEvals: Record<string, StudentEvaluationRecord> = {}
+): { studentIds: string[]; periodKeys: string[] } {
+  const studentIdSet = new Set<string>();
+  const periodKeys: string[] = [];
+  const periods: EvaluationPeriod[] = ['P1', 'P2', 'P3'];
+
+  Object.keys(mergedEvals || {}).forEach(studentId => {
+    const mergedRec = mergedEvals[studentId];
+    const cloudRec = cloudEvals[studentId];
+    if (!mergedRec) return;
+
+    periods.forEach(p => {
+      const mPeriod = mergedRec[p];
+      if (!mPeriod) return;
+
+      const cPeriod = cloudRec?.[p];
+      const mScores = mPeriod.scores || {};
+      const cScores = cPeriod?.scores || {};
+
+      const mHasScores = Object.values(mScores).some(v => v !== '');
+      const mHasObs = !!(mPeriod.observations?.strengths?.trim() || mPeriod.observations?.recommendations?.trim());
+
+      if (!cPeriod) {
+        if (mHasScores || mHasObs) {
+          studentIdSet.add(studentId);
+          periodKeys.push(`${studentId}|||${p}`);
+        }
+        return;
+      }
+
+      const mTime = mPeriod.updatedAt ? new Date(mPeriod.updatedAt).getTime() : 0;
+      const cTime = cPeriod.updatedAt ? new Date(cPeriod.updatedAt).getTime() : 0;
+
+      const scoresDiffer = Object.keys(mScores).some(k => (mScores[k] || '') !== (cScores[k] || ''));
+      const obsDiffer =
+        (mPeriod.observations?.strengths || '') !== (cPeriod.observations?.strengths || '') ||
+        (mPeriod.observations?.recommendations || '') !== (cPeriod.observations?.recommendations || '');
+      const attDiffer =
+        (mPeriod.attendance?.diasLaborados || 0) !== (cPeriod.attendance?.diasLaborados || 0) ||
+        (mPeriod.attendance?.presentes || 0) !== (cPeriod.attendance?.presentes || 0) ||
+        (mPeriod.attendance?.ausenciasJustificadas || 0) !== (cPeriod.attendance?.ausenciasJustificadas || 0) ||
+        (mPeriod.attendance?.ausenciasInjustificadas || 0) !== (cPeriod.attendance?.ausenciasInjustificadas || 0);
+
+      if ((mTime > cTime && (scoresDiffer || obsDiffer || attDiffer)) || (!cTime && (mHasScores || mHasObs))) {
+        studentIdSet.add(studentId);
+        periodKeys.push(`${studentId}|||${p}`);
+      } else if (scoresDiffer || obsDiffer) {
+        // Even without timestamp diff, check if merged has non-empty data missing in cloud
+        const hasExtraScore = Object.keys(mScores).some(k => mScores[k] && !cScores[k]);
+        const hasExtraObs =
+          (!!mPeriod.observations?.strengths?.trim() && !cPeriod.observations?.strengths?.trim()) ||
+          (!!mPeriod.observations?.recommendations?.trim() && !cPeriod.observations?.recommendations?.trim());
+        if (hasExtraScore || hasExtraObs) {
+          studentIdSet.add(studentId);
+          periodKeys.push(`${studentId}|||${p}`);
+        }
+      }
+    });
+  });
+
+  return {
+    studentIds: Array.from(studentIdSet),
+    periodKeys
+  };
 }

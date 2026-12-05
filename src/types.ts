@@ -85,7 +85,7 @@ export interface SchoolInfo {
 }
 
 export type CronTaskType = 'keep_alive' | 'backup' | 'audit';
-export type CronFrequency = 'every_5_min' | 'hourly' | 'daily' | 'weekly';
+export type CronFrequency = 'every_5_min' | 'hourly' | 'daily' | 'twice_weekly' | 'weekly';
 
 export interface CronLogEntry {
   id: string;
@@ -111,6 +111,7 @@ export interface SupabaseConfig {
   totalPings: number;
   successfulPings: number;
   executionLogs: CronLogEntry[];
+  cronUserConfigured?: boolean;
 }
 
 export interface CustomPhrase {

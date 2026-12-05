@@ -20,6 +20,8 @@ import {
   loadPendingSync,
   savePendingSync,
   findUnsyncedEvaluationKeys,
+  getLastCronPingTime,
+  saveLastCronPingTime,
   PendingSyncState
 } from './services/storage';
 import { 
@@ -128,6 +130,8 @@ export default function App() {
   const skipPreMergeOnceRef = useRef(false);
   const isSyncingRef = useRef(false);
   const queuedPushRef = useRef(false);
+  const lastKnownCloudUpdatedAtRef = useRef<string>('');
+  const lastPullCheckMsRef = useRef<number>(0);
   const executeCloudPushRef = useRef<((targetState: AppState) => Promise<void>) | null>(null);
 
   useEffect(() => {
@@ -203,16 +207,34 @@ export default function App() {
     }
   }, [state.users, currentUser]);
 
-  // 1. Pull latest state from Supabase & merge safely, plus self-heal any stranded localStorage edits
-  const pullLatestCloudState = useCallback(async (showSpinner: boolean = false) => {
+  // 1. Pull latest state from Supabase & merge safely (uses 60-byte updated_at check when possible)
+  const pullLatestCloudState = useCallback(async (showSpinner: boolean = false, forceFull: boolean = false) => {
     const cfg = stateRef.current.supabaseConfig;
     const schoolCode = stateRef.current.schoolInfo?.code || '05102';
     if (!cfg.url || !cfg.anonKey || isSyncingRef.current) return;
 
+    lastPullCheckMsRef.current = Date.now();
+
     try {
       if (showSpinner) setCloudSyncStatus('saving');
-      const res = await fetchLatestStateFromSupabase(cfg, schoolCode);
+      const knownVersion = forceFull ? undefined : (lastKnownCloudUpdatedAtRef.current || undefined);
+      const res = await fetchLatestStateFromSupabase(cfg, schoolCode, knownVersion);
+
+      if (res.success && res.unchanged) {
+        if (hasPendingLocalSyncRef.current) {
+          setTimeout(() => {
+            executeCloudPushRef.current?.(stateRef.current);
+          }, 150);
+        } else {
+          setCloudSyncStatus('synced');
+        }
+        return;
+      }
+
       if (res.success && res.data) {
+        if (res.updatedAt) {
+          lastKnownCloudUpdatedAtRef.current = res.updatedAt;
+        }
         const normalizedStudents = (res.data.students || []).map((st: Student) => {
           if (!st.parentName || st.parentName.includes(' / ') || !st.parentName.startsWith('Familia ')) {
             return {
@@ -350,11 +372,15 @@ export default function App() {
         dirtyStudentIds: dirtyStudentsSnapshot,
         dirtyPeriodKeys: dirtyPeriodsSnapshot,
         forceOverwriteStructural: forceStructural,
-        skipPreMerge
+        skipPreMerge,
+        knownCloudUpdatedAt: skipPreMerge ? undefined : (lastKnownCloudUpdatedAtRef.current || undefined)
       });
 
       if (res.success) {
         retryCountRef.current = 0;
+        if (res.updatedAt) {
+          lastKnownCloudUpdatedAtRef.current = res.updatedAt;
+        }
 
         dirtyStudentsSnapshot.forEach(id => dirtyStudentIdsRef.current.delete(id));
         dirtyPeriodsSnapshot.forEach(key => dirtyPeriodKeysRef.current.delete(key));
@@ -436,7 +462,7 @@ export default function App() {
     executeCloudPushRef.current = executeCloudPush;
   }, [executeCloudPush]);
 
-  // Initial pull + polling every 20s + reconnect/focus/beforeunload guards
+  // Initial pull + lightweight polling every 60s + throttled focus/reconnect/beforeunload guards
   useEffect(() => {
     pullLatestCloudState(true);
 
@@ -448,13 +474,13 @@ export default function App() {
           pullLatestCloudState(false);
         }
       }
-    }, 20000);
+    }, 60000);
 
     const handleVisibilityOrFocus = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         if (hasPendingLocalSyncRef.current) {
           executeCloudPushRef.current?.(stateRef.current);
-        } else {
+        } else if (Date.now() - lastPullCheckMsRef.current >= 20000) {
           pullLatestCloudState(false);
         }
       }
@@ -513,7 +539,7 @@ export default function App() {
 
     autoSaveTimeoutRef.current = setTimeout(() => {
       executeCloudPush(stateRef.current);
-    }, 550);
+    }, 2500);
 
     return () => {
       if (autoSaveTimeoutRef.current) {
@@ -534,11 +560,11 @@ export default function App() {
     if (hasPendingLocalSyncRef.current) {
       await executeCloudPush(stateRef.current);
     } else {
-      await pullLatestCloudState(true);
+      await pullLatestCloudState(true, true);
     }
   }, [executeCloudPush, pullLatestCloudState]);
 
-  // 3. Supabase Maintenance Background Cron Job (runs strictly on interval, never self-retriggers)
+  // 3. Supabase Maintenance Background Cron Job (twice-weekly lightweight heartbeat)
   const cronTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const executeCronMaintenance = useCallback(async () => {
@@ -547,6 +573,9 @@ export default function App() {
 
     try {
       const { updatedConfig } = await runCronMaintenanceTask(current);
+      if (updatedConfig.lastPingAt) {
+        saveLastCronPingTime(updatedConfig.lastPingAt);
+      }
       setState(prev => ({
         ...prev,
         supabaseConfig: updatedConfig
@@ -564,15 +593,19 @@ export default function App() {
 
     if (state.supabaseConfig.cronEnabled && state.supabaseConfig.url) {
       const intervalMs = getCronIntervalMs(
-        state.supabaseConfig.cronFrequency || 'daily',
-        state.supabaseConfig.cronIntervalMinutes || 1440
+        state.supabaseConfig.cronFrequency || 'twice_weekly',
+        state.supabaseConfig.cronIntervalMinutes || 5040
       );
-      const lastPingMs = state.supabaseConfig.lastPingAt
+      const configPingMs = state.supabaseConfig.lastPingAt
         ? new Date(state.supabaseConfig.lastPingAt).getTime()
         : 0;
-      const elapsedMs = Number.isFinite(lastPingMs) ? Date.now() - lastPingMs : Infinity;
+      const lastPingMs = Math.max(
+        Number.isFinite(configPingMs) ? configPingMs : 0,
+        getLastCronPingTime()
+      );
+      const elapsedMs = lastPingMs > 0 ? Date.now() - lastPingMs : Infinity;
 
-      // Only execute immediate cron check if interval has elapsed since last ping
+      // Only execute immediate cron check if full interval has elapsed across tabs/reloads
       if (elapsedMs >= intervalMs) {
         executeCronMaintenance();
       }

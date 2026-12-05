@@ -9,7 +9,7 @@ export interface PingResult {
   durationMs: number;
 }
 
-export function getCronIntervalMs(frequency: string, customMinutes: number = 5): number {
+export function getCronIntervalMs(frequency: string, customMinutes: number = 5040): number {
   switch (frequency) {
     case 'every_5_min':
       return 5 * 60 * 1000;
@@ -17,6 +17,8 @@ export function getCronIntervalMs(frequency: string, customMinutes: number = 5):
       return 60 * 60 * 1000;
     case 'daily':
       return 24 * 60 * 60 * 1000;
+    case 'twice_weekly':
+      return 84 * 60 * 60 * 1000; // ~3.5 días (2 veces por semana)
     case 'weekly':
       return 7 * 24 * 60 * 60 * 1000;
     default:
@@ -24,7 +26,10 @@ export function getCronIntervalMs(frequency: string, customMinutes: number = 5):
   }
 }
 
-export async function pingSupabase(config: SupabaseConfig): Promise<PingResult> {
+export async function pingSupabase(
+  config: SupabaseConfig,
+  schoolCode: string = '05102'
+): Promise<PingResult> {
   const timestamp = new Date().toISOString();
   const startTime = performance.now();
 
@@ -40,33 +45,59 @@ export async function pingSupabase(config: SupabaseConfig): Promise<PingResult> 
 
   const cleanUrl = config.url.trim().replace(/\/+$/, '');
   const tableName = (config.tableName || 'evaluaciones_inicial').trim();
-  const testEndpoint = `${cleanUrl}/rest/v1/${tableName}?select=id&limit=1`;
+  const heartbeatEndpoint = `${cleanUrl}/rest/v1/cron_maintenance_logs?on_conflict=id`;
+  const fallbackEndpoint = `${cleanUrl}/rest/v1/${tableName}?select=id&limit=1`;
+  const headers = {
+    'apikey': config.anonKey.trim(),
+    'Authorization': `Bearer ${config.anonKey.trim()}`,
+    'Content-Type': 'application/json'
+  };
 
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-    const response = await fetch(testEndpoint, {
-      method: 'GET',
+    // Lightweight 1-row UPSERT heartbeat (~180 bytes upload, 0 bytes response) counts as DB write activity
+    let response = await fetch(heartbeatEndpoint, {
+      method: 'POST',
       cache: 'no-store',
       headers: {
-        'apikey': config.anonKey.trim(),
-        'Authorization': `Bearer ${config.anonKey.trim()}`,
-        'Content-Type': 'application/json'
+        ...headers,
+        'Prefer': 'resolution=merge-duplicates,return=minimal'
       },
+      body: JSON.stringify({
+        id: '00000000-0000-0000-0000-000000005102',
+        school_code: schoolCode || '05102',
+        task: 'keep_alive',
+        success: true,
+        status: 200,
+        message: 'Keep-alive bisemanal (mínimo consumo)',
+        duration_ms: 0,
+        timestamp
+      }),
       signal: controller.signal
     });
+
+    // Fallback to minimal SELECT id if cron_maintenance_logs table is absent
+    if (!response.ok && response.status !== 401) {
+      response = await fetch(fallbackEndpoint, {
+        method: 'GET',
+        cache: 'no-store',
+        headers,
+        signal: controller.signal
+      });
+    }
 
     clearTimeout(timeoutId);
     const durationMs = Math.round(performance.now() - startTime);
 
-    if (response.ok || response.status === 200 || response.status === 404 || response.status === 401) {
+    if (response.ok || response.status === 200 || response.status === 201 || response.status === 204 || response.status === 404 || response.status === 401) {
       return {
         success: response.status !== 401,
         status: response.status,
-        message: response.status === 401 
-          ? 'Servidor activo, pero la Anon Key parece ser inválida (401).' 
-          : `Keep-Alive exitoso (${durationMs}ms): Base de datos Supabase despierta y activa.`,
+        message: response.status === 401
+          ? 'Servidor activo, pero la Anon Key parece ser inválida (401).'
+          : `Keep-Alive escrito (${durationMs}ms): BD activa con mínimo consumo (<1 KB).`,
         timestamp,
         durationMs
       };
@@ -84,8 +115,8 @@ export async function pingSupabase(config: SupabaseConfig): Promise<PingResult> 
     return {
       success: false,
       status: 0,
-      message: error?.name === 'AbortError' 
-        ? 'Tiempo de espera agotado (Timeout) al conectar con Supabase.' 
+      message: error?.name === 'AbortError'
+        ? 'Tiempo de espera agotado (Timeout) al conectar con Supabase.'
         : `Error de red al conectar: ${error?.message || 'Host inalcanzable'}`,
       timestamp,
       durationMs
@@ -93,11 +124,20 @@ export async function pingSupabase(config: SupabaseConfig): Promise<PingResult> 
   }
 }
 
+function isSameTimestamp(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const msA = new Date(a).getTime();
+  const msB = new Date(b).getTime();
+  return Number.isFinite(msA) && Number.isFinite(msB) && msA === msB;
+}
+
 export interface SyncMergeOptions {
   dirtyStudentIds?: Set<string>;
   dirtyPeriodKeys?: Set<string>;
   forceOverwriteStructural?: boolean;
   skipPreMerge?: boolean;
+  knownCloudUpdatedAt?: string;
 }
 
 function mergeCustomPhrases(
@@ -146,58 +186,89 @@ export async function syncStateToSupabase(
   try {
     let stateToSave: AppState = state;
 
-    // Read-Merge-Write safeguard: never overwrite another teacher's or admin's changes in the cloud
+    // Read-Merge-Write safeguard: skip heavy 755KB GET if lightweight updated_at matches our local baseline
     if (!options?.skipPreMerge) {
-      onProgress?.('Sincronizando cambios de otras aulas antes de guardar...');
-      const latestCloud = await fetchLatestStateFromSupabase(supabaseConfig, schoolCode);
+      let needsFullPreMergeFetch = true;
 
-      if (!latestCloud.success && !latestCloud.notFound) {
-        const durationMs = Math.round(performance.now() - startTime);
-        return {
-          success: false,
-          message: latestCloud.message || 'No se pudo verificar el estado previo en Supabase; se reintentará automáticamente.',
-          durationMs,
-          status: 0
-        };
+      if (options?.knownCloudUpdatedAt) {
+        const meta = await fetchCloudVersionTimestamp(supabaseConfig, schoolCode);
+        if (!meta.success && !meta.notFound) {
+          const durationMs = Math.round(performance.now() - startTime);
+          return {
+            success: false,
+            message: meta.message || 'No se pudo verificar el estado previo en Supabase; se reintentará automáticamente.',
+            durationMs,
+            status: 0
+          };
+        }
+        if (meta.notFound || (meta.success && isSameTimestamp(meta.updatedAt, options.knownCloudUpdatedAt))) {
+          needsFullPreMergeFetch = false;
+        }
       }
 
-      if (latestCloud.success && latestCloud.data) {
-        const cloud = latestCloud.data;
-        const mergedEvaluations = mergeEvaluations(
-          cloud.evaluations || {},
-          state.evaluations || {},
-          options?.dirtyStudentIds,
-          options?.dirtyPeriodKeys
-        );
+      if (needsFullPreMergeFetch) {
+        onProgress?.('Sincronizando cambios de otras aulas antes de guardar...');
+        const latestCloud = await fetchLatestStateFromSupabase(supabaseConfig, schoolCode);
 
-        const useLocalStructural = Boolean(options?.forceOverwriteStructural);
-        stateToSave = {
-          ...cloud,
-          ...state,
-          schoolInfo: useLocalStructural
-            ? state.schoolInfo
-            : cloud.schoolInfo?.name
-            ? cloud.schoolInfo
-            : state.schoolInfo,
-          students: useLocalStructural
-            ? state.students
-            : cloud.students && cloud.students.length > 0
-            ? cloud.students
-            : state.students,
-          teachers: useLocalStructural
-            ? state.teachers
-            : cloud.teachers && cloud.teachers.length > 0
-            ? cloud.teachers
-            : state.teachers,
-          users: useLocalStructural
-            ? state.users
-            : cloud.users && cloud.users.length > 0
-            ? cloud.users
-            : state.users,
-          customPhrases: mergeCustomPhrases(cloud.customPhrases || [], state.customPhrases || []),
-          evaluations: mergedEvaluations
-        };
+        if (!latestCloud.success && !latestCloud.notFound) {
+          const durationMs = Math.round(performance.now() - startTime);
+          return {
+            success: false,
+            message: latestCloud.message || 'No se pudo verificar el estado previo en Supabase; se reintentará automáticamente.',
+            durationMs,
+            status: 0
+          };
+        }
+
+        if (latestCloud.success && latestCloud.data) {
+          const cloud = latestCloud.data;
+          const mergedEvaluations = mergeEvaluations(
+            cloud.evaluations || {},
+            state.evaluations || {},
+            options?.dirtyStudentIds,
+            options?.dirtyPeriodKeys
+          );
+
+          const useLocalStructural = Boolean(options?.forceOverwriteStructural);
+          stateToSave = {
+            ...cloud,
+            ...state,
+            schoolInfo: useLocalStructural
+              ? state.schoolInfo
+              : cloud.schoolInfo?.name
+              ? cloud.schoolInfo
+              : state.schoolInfo,
+            students: useLocalStructural
+              ? state.students
+              : cloud.students && cloud.students.length > 0
+              ? cloud.students
+              : state.students,
+            teachers: useLocalStructural
+              ? state.teachers
+              : cloud.teachers && cloud.teachers.length > 0
+              ? cloud.teachers
+              : state.teachers,
+            users: useLocalStructural
+              ? state.users
+              : cloud.users && cloud.users.length > 0
+              ? cloud.users
+              : state.users,
+            customPhrases: mergeCustomPhrases(cloud.customPhrases || [], state.customPhrases || []),
+            evaluations: mergedEvaluations
+          };
+        }
       }
+    }
+
+    // Trim executionLogs before saving to avoid payload bloat
+    if (Array.isArray(stateToSave.supabaseConfig?.executionLogs) && stateToSave.supabaseConfig.executionLogs.length > 5) {
+      stateToSave = {
+        ...stateToSave,
+        supabaseConfig: {
+          ...stateToSave.supabaseConfig,
+          executionLogs: stateToSave.supabaseConfig.executionLogs.slice(0, 5)
+        }
+      };
     }
 
     onProgress?.(`Enviando copia a tabla '${tableName}'...`);
@@ -259,12 +330,90 @@ export async function syncStateToSupabase(
   }
 }
 
-export async function fetchLatestStateFromSupabase(
+/**
+ * Ultra-lightweight (~60 bytes) metadata check to avoid downloading ~755KB when nothing changed.
+ */
+export async function fetchCloudVersionTimestamp(
   config: SupabaseConfig,
   schoolCode: string = '05102'
-): Promise<{ success: boolean; notFound?: boolean; data?: AppState; updatedAt?: string; message: string }> {
+): Promise<{ success: boolean; notFound?: boolean; updatedAt?: string; message?: string }> {
   if (!config.url || !config.anonKey) {
     return { success: false, message: 'Faltan credenciales de Supabase.' };
+  }
+
+  const cleanUrl = config.url.trim().replace(/\/+$/, '');
+  const tableName = (config.tableName || 'evaluaciones_inicial').trim();
+  const recordId = `eval-${schoolCode || '05102'}`;
+  const primaryEndpoint = `${cleanUrl}/rest/v1/${tableName}?id=eq.${encodeURIComponent(recordId)}&select=id,updated_at&limit=1`;
+  const fallbackEndpoint = `${cleanUrl}/rest/v1/${tableName}?select=id,updated_at&order=updated_at.desc&limit=1`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const headers = {
+      'apikey': config.anonKey.trim(),
+      'Authorization': `Bearer ${config.anonKey.trim()}`,
+      'Content-Type': 'application/json'
+    };
+
+    let response = await fetch(primaryEndpoint, {
+      method: 'GET',
+      cache: 'no-store',
+      headers,
+      signal: controller.signal
+    });
+
+    if (response.ok) {
+      let records = await response.json();
+      if (!Array.isArray(records) || records.length === 0) {
+        response = await fetch(fallbackEndpoint, {
+          method: 'GET',
+          cache: 'no-store',
+          headers,
+          signal: controller.signal
+        });
+        if (response.ok) {
+          records = await response.json();
+        }
+      }
+      clearTimeout(timeoutId);
+      if (Array.isArray(records) && records.length > 0) {
+        return { success: true, updatedAt: records[0].updated_at || '' };
+      }
+      return { success: false, notFound: true, message: 'No hay registros en Supabase todavía.' };
+    } else {
+      clearTimeout(timeoutId);
+      const errText = await response.text().catch(() => '');
+      return { success: false, message: `Error al consultar versión en Supabase (HTTP ${response.status}): ${errText || response.statusText}` };
+    }
+  } catch (err: any) {
+    return { success: false, message: `Error de red al consultar versión: ${err?.message}` };
+  }
+}
+
+export async function fetchLatestStateFromSupabase(
+  config: SupabaseConfig,
+  schoolCode: string = '05102',
+  knownUpdatedAt?: string
+): Promise<{ success: boolean; notFound?: boolean; unchanged?: boolean; data?: AppState; updatedAt?: string; message: string }> {
+  if (!config.url || !config.anonKey) {
+    return { success: false, message: 'Faltan credenciales de Supabase.' };
+  }
+
+  // Conditional check: only download the full payload if updated_at actually changed!
+  if (knownUpdatedAt) {
+    const meta = await fetchCloudVersionTimestamp(config, schoolCode);
+    if (!meta.success) {
+      return { success: false, notFound: meta.notFound, message: meta.message || 'Error al verificar cambios.' };
+    }
+    if (meta.updatedAt && isSameTimestamp(meta.updatedAt, knownUpdatedAt)) {
+      return {
+        success: true,
+        unchanged: true,
+        updatedAt: meta.updatedAt,
+        message: 'Sin cambios remotos en Supabase.'
+      };
+    }
   }
 
   const cleanUrl = config.url.trim().replace(/\/+$/, '');
@@ -367,8 +516,8 @@ export async function runCronMaintenanceTask(
       durationMs
     };
   } else {
-    // Default keep_alive ping
-    const res = await pingSupabase(config);
+    // Default lightweight keep_alive upsert (180 bytes)
+    const res = await pingSupabase(config, state.schoolInfo?.code || '05102');
     log = {
       id: `log-${Date.now()}`,
       timestamp,
@@ -380,7 +529,7 @@ export async function runCronMaintenanceTask(
     };
   }
 
-  const updatedLogs = [log, ...(config.executionLogs || [])].slice(0, 15);
+  const updatedLogs = [log, ...(config.executionLogs || [])].slice(0, 5);
 
   const updatedConfig: SupabaseConfig = {
     ...config,

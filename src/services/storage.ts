@@ -5,6 +5,29 @@ import { extractFamilyName } from '../utils/familyName';
 
 const STORAGE_KEY = 'minerd_evaluacion_periodica_oficial_v3';
 const PENDING_SYNC_KEY = 'minerd_pending_sync_v1';
+const CRON_LAST_PING_KEY = 'minerd_last_cron_ping_v1';
+
+export function getLastCronPingTime(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(CRON_LAST_PING_KEY);
+    if (!raw) return 0;
+    const ms = Number(raw);
+    return Number.isFinite(ms) ? ms : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveLastCronPingTime(isoOrMs: string | number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const ms = typeof isoOrMs === 'number' ? isoOrMs : new Date(isoOrMs).getTime();
+    if (Number.isFinite(ms) && ms > 0) {
+      localStorage.setItem(CRON_LAST_PING_KEY, String(ms));
+    }
+  } catch {}
+}
 
 export interface PendingSyncState {
   dirtyStudentIds: string[];
@@ -80,8 +103,8 @@ export function getInitialState(): AppState {
             anonKey: DEFAULT_SUPABASE_ANON_KEY,
             tableName: 'evaluaciones_inicial',
             cronEnabled: true,
-            cronFrequency: 'daily',
-            cronIntervalMinutes: 1440,
+            cronFrequency: 'twice_weekly',
+            cronIntervalMinutes: 5040,
             cronTask: 'keep_alive',
             totalPings: 0,
             successfulPings: 0,
@@ -89,12 +112,17 @@ export function getInitialState(): AppState {
             executionLogs: []
           };
         } else {
-          // Always sync credentials with active environment defaults and keep daily cron
+          // Always sync credentials with active environment defaults and upgrade legacy high-frequency cron defaults to twice_weekly
           parsed.supabaseConfig.url = DEFAULT_SUPABASE_URL || parsed.supabaseConfig.url;
           parsed.supabaseConfig.anonKey = DEFAULT_SUPABASE_ANON_KEY || parsed.supabaseConfig.anonKey;
           parsed.supabaseConfig.tableName = parsed.supabaseConfig.tableName || 'evaluaciones_inicial';
-          parsed.supabaseConfig.cronFrequency = 'daily';
-          parsed.supabaseConfig.cronIntervalMinutes = 1440;
+          if (!parsed.supabaseConfig.cronUserConfigured) {
+            parsed.supabaseConfig.cronFrequency = 'twice_weekly';
+            parsed.supabaseConfig.cronIntervalMinutes = 5040;
+          }
+          if (Array.isArray(parsed.supabaseConfig.executionLogs)) {
+            parsed.supabaseConfig.executionLogs = parsed.supabaseConfig.executionLogs.slice(0, 5);
+          }
         }
         if (Array.isArray(parsed.students)) {
           parsed.students = parsed.students.map((st: Student) => {
@@ -162,8 +190,8 @@ export function createFreshState(): AppState {
       anonKey: DEFAULT_SUPABASE_ANON_KEY,
       tableName: 'evaluaciones_inicial',
       cronEnabled: true,
-      cronFrequency: 'daily',
-      cronIntervalMinutes: 1440,
+      cronFrequency: 'twice_weekly',
+      cronIntervalMinutes: 5040,
       cronTask: 'keep_alive',
       totalPings: 0,
       successfulPings: 0,

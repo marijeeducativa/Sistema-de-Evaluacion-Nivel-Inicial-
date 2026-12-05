@@ -65,7 +65,7 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
   const [schoolData, setSchoolData] = useState<SchoolInfo>({ ...state.schoolInfo });
   const [supabaseData, setSupabaseData] = useState<SupabaseConfig>({ 
     ...state.supabaseConfig,
-    cronFrequency: state.supabaseConfig.cronFrequency || 'daily',
+    cronFrequency: state.supabaseConfig.cronFrequency || 'twice_weekly',
     cronTask: state.supabaseConfig.cronTask || 'keep_alive',
     executionLogs: state.supabaseConfig.executionLogs || []
   });
@@ -79,7 +79,7 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
       setSchoolData({ ...state.schoolInfo });
       setSupabaseData({
         ...state.supabaseConfig,
-        cronFrequency: state.supabaseConfig.cronFrequency || 'daily',
+        cronFrequency: state.supabaseConfig.cronFrequency || 'twice_weekly',
         cronTask: state.supabaseConfig.cronTask || 'keep_alive',
         executionLogs: state.supabaseConfig.executionLogs || []
       });
@@ -89,7 +89,7 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Logo file upload handler
+  // Logo file upload handler with automatic downscaling (keeps payload lightweight for Supabase)
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -99,9 +99,37 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
       }
       const reader = new FileReader();
       reader.onload = (event) => {
-        const base64 = event.target?.result as string;
-        setLogoPreview(base64);
-        setSchoolData(prev => ({ ...prev, logoBase64: base64 }));
+        const rawBase64 = event.target?.result as string;
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxDim = 220;
+            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+            const width = Math.max(1, Math.round(img.width * scale));
+            const height = Math.max(1, Math.round(img.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('Canvas unavailable');
+            ctx.drawImage(img, 0, 0, width, height);
+            let compressed = canvas.toDataURL('image/webp', 0.85);
+            if (!compressed || compressed.length > 45000) {
+              compressed = canvas.toDataURL('image/jpeg', 0.82);
+            }
+            const finalLogo = compressed.length < rawBase64.length ? compressed : rawBase64;
+            setLogoPreview(finalLogo);
+            setSchoolData(prev => ({ ...prev, logoBase64: finalLogo }));
+          } catch {
+            setLogoPreview(rawBase64);
+            setSchoolData(prev => ({ ...prev, logoBase64: rawBase64 }));
+          }
+        };
+        img.onerror = () => {
+          setLogoPreview(rawBase64);
+          setSchoolData(prev => ({ ...prev, logoBase64: rawBase64 }));
+        };
+        img.src = rawBase64;
       };
       reader.readAsDataURL(file);
     }
@@ -112,8 +140,27 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
     alert('Datos del Centro Educativo actualizados exitosamente.');
   };
 
+  const getFrequencyMinutes = (freq: CronFrequency): number => {
+    switch (freq) {
+      case 'twice_weekly': return 5040;
+      case 'weekly': return 10080;
+      case 'daily': return 1440;
+      case 'hourly': return 60;
+      case 'every_5_min': return 5;
+      default: return 5040;
+    }
+  };
+
   const handleSaveSupabase = () => {
-    onSaveSupabaseConfig(supabaseData);
+    const freq = supabaseData.cronFrequency || 'twice_weekly';
+    const syncedConfig: SupabaseConfig = {
+      ...supabaseData,
+      cronFrequency: freq,
+      cronIntervalMinutes: getFrequencyMinutes(freq),
+      cronUserConfigured: true
+    };
+    setSupabaseData(syncedConfig);
+    onSaveSupabaseConfig(syncedConfig);
     alert('Configuración de Supabase y Cron Job guardada.');
   };
 
@@ -365,14 +412,15 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">Frecuencia de Ejecución:</label>
                     <select
-                      value={supabaseData.cronFrequency || 'daily'}
+                      value={supabaseData.cronFrequency || 'twice_weekly'}
                       onChange={(e) => setSupabaseData({ ...supabaseData, cronFrequency: e.target.value as CronFrequency })}
                       className="w-full p-2 rounded border border-slate-300 bg-white font-medium"
                     >
-                      <option value="daily">Una vez al día (Cada 24 horas - Recomendado para Supabase)</option>
+                      <option value="twice_weekly">2 veces por semana (Cada 84h - Recomendado Plan Gratuito)</option>
+                      <option value="weekly">1 vez por semana (Mínimo absoluto)</option>
+                      <option value="daily">Una vez al día (Cada 24 horas)</option>
                       <option value="hourly">Cada 1 hora</option>
-                      <option value="every_5_min">Cada 5 minutos (Keep-Alive frecuente)</option>
-                      <option value="weekly">Semanal (Cierre y Respaldo Semanal)</option>
+                      <option value="every_5_min">Cada 5 minutos (Alto consumo, no recomendado)</option>
                     </select>
                   </div>
                 </div>

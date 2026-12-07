@@ -11,9 +11,12 @@ import {
   Sparkles,
   PlusCircle,
   CheckCircle2,
-  School
+  School,
+  AlertTriangle,
+  UserCheck
 } from 'lucide-react';
 import { extractFamilyName, getStudentFamilyName } from '../utils/familyName';
+import { detectOrphanEvaluations, OrphanEvaluationInfo } from '../services/storage';
 import {
   ALL_GRADE_LEVELS,
   getAllActiveClassrooms,
@@ -29,6 +32,7 @@ interface StudentManagerProps {
   onAddStudent: (student: Student) => void;
   onUpdateStudent: (student: Student) => void;
   onDeleteStudent: (studentId: string) => void;
+  onRestoreOrphanStudent?: (student: Student) => void;
   onOpenMoveStudent?: (studentId?: string) => void;
   onSelectClassroom?: (grade: GradeLevel, section: string) => void;
   onCreateSection?: (
@@ -46,6 +50,7 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
   onAddStudent,
   onUpdateStudent,
   onDeleteStudent,
+  onRestoreOrphanStudent,
   onOpenMoveStudent,
   onSelectClassroom,
   onCreateSection
@@ -66,11 +71,76 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
   const [customTeacherName, setCustomTeacherName] = useState('');
   const [sectionCreatedNotice, setSectionCreatedNotice] = useState<string | null>(null);
 
+  // Orphan evaluation recovery drafts
+  const [orphanDrafts, setOrphanDrafts] = useState<Record<string, {
+    fullName: string;
+    grade: GradeLevel;
+    section: string;
+    age: number;
+    gender: 'M' | 'F';
+  }>>({});
+  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
+
   useEffect(() => {
     setAge(getDefaultAgeForGrade(state.selectedGrade));
   }, [state.selectedGrade]);
 
   if (!isOpen) return null;
+
+  const orphanEvaluations = detectOrphanEvaluations(state.students, state.evaluations);
+
+  const getOrphanDraft = (orphan: OrphanEvaluationInfo) => {
+    return orphanDrafts[orphan.studentId] || {
+      fullName: '',
+      grade: orphan.inferredGrade,
+      section: 'A',
+      age: getDefaultAgeForGrade(orphan.inferredGrade),
+      gender: 'M' as const
+    };
+  };
+
+  const updateOrphanDraft = (
+    orphan: OrphanEvaluationInfo,
+    patch: Partial<{ fullName: string; grade: GradeLevel; section: string; age: number; gender: 'M' | 'F' }>
+  ) => {
+    const current = getOrphanDraft(orphan);
+    setOrphanDrafts(prev => ({
+      ...prev,
+      [orphan.studentId]: {
+        ...current,
+        ...patch
+      }
+    }));
+  };
+
+  const handleRestoreOrphan = (orphan: OrphanEvaluationInfo) => {
+    if (!onRestoreOrphanStudent) return;
+    const draft = getOrphanDraft(orphan);
+    const trimmedName = draft.fullName.trim();
+    if (!trimmedName) {
+      alert('Escriba el nombre completo del estudiante para vincular esta evaluación.');
+      return;
+    }
+    const cleanSection = (draft.section || 'A').trim().toUpperCase();
+    const restored: Student = {
+      id: orphan.studentId,
+      fullName: trimmedName,
+      age: draft.age || getDefaultAgeForGrade(draft.grade),
+      grade: draft.grade,
+      section: cleanSection,
+      gender: draft.gender,
+      parentName: extractFamilyName(trimmedName),
+      createdAt: orphan.lastUpdatedAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      schoolCode: state.schoolInfo.code,
+      schoolName: state.schoolInfo.name
+    };
+    onRestoreOrphanStudent(restored);
+    const totalIndicators = orphan.p1Count + orphan.p2Count + orphan.p3Count;
+    setRestoredNotice(
+      `Estudiante "${trimmedName}" restaurado en ${draft.grade} "${cleanSection}" con ${totalIndicators} indicador(es) evaluado(s) intacto(s).`
+    );
+  };
 
   const activeClassrooms = getAllActiveClassrooms(state);
   const docenteUsers = (state.users || []).filter(u => u.role === 'docente');
@@ -263,6 +333,124 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
               )}
             </div>
           </div>
+
+          {/* Restored Orphan Student Confirmation */}
+          {restoredNotice && (
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start gap-2 text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span className="font-medium leading-relaxed">{restoredNotice}</span>
+            </div>
+          )}
+
+          {/* Orphan Evaluations Recovery Banner */}
+          {orphanEvaluations.length > 0 && onRestoreOrphanStudent && (
+            <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl space-y-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="font-extrabold text-amber-950 text-xs">
+                    Evaluaciones en la nube sin ficha de estudiante ({orphanEvaluations.length})
+                  </h3>
+                  <p className="text-[11px] text-amber-900/90 mt-0.5 leading-relaxed">
+                    Se detectaron evaluaciones guardadas en la nube cuyos datos de matrícula fueron omitidos por otra sincronización. Ingrese el nombre del estudiante para vincular su ficha y recuperar sus indicadores evaluados sin perder nada.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {orphanEvaluations.map((orphan, idx) => {
+                  const draft = getOrphanDraft(orphan);
+                  const periodParts: string[] = [];
+                  if (orphan.p1Count > 0) periodParts.push(`P1: ${orphan.p1Count} ind.`);
+                  if (orphan.p2Count > 0) periodParts.push(`P2: ${orphan.p2Count} ind.`);
+                  if (orphan.p3Count > 0) periodParts.push(`P3: ${orphan.p3Count} ind.`);
+                  if (orphan.hasObservations) periodParts.push('Con observaciones');
+
+                  return (
+                    <div
+                      key={orphan.studentId}
+                      className="p-3 bg-white border border-amber-200 rounded-lg space-y-2 shadow-2xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-slate-800">
+                          Registro #{idx + 1} · Grado detectado: <span className="text-amber-800">{orphan.inferredGrade}</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2 text-slate-600">
+                          <span className="px-2 py-0.5 bg-amber-100 text-amber-900 font-bold rounded">
+                            {periodParts.join(' · ')}
+                          </span>
+                          {orphan.lastUpdatedAt && (
+                            <span>Guardado: {new Date(orphan.lastUpdatedAt).toLocaleString()}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div className="sm:col-span-5">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                            Nombre completo del estudiante *
+                          </label>
+                          <input
+                            type="text"
+                            value={draft.fullName}
+                            onChange={(e) => updateOrphanDraft(orphan, { fullName: e.target.value })}
+                            placeholder="Apellidos y Nombres"
+                            className="w-full p-1.5 border border-slate-300 rounded bg-white font-medium focus:border-amber-600 focus:outline-hidden"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Grado</label>
+                          <select
+                            value={draft.grade}
+                            onChange={(e) => {
+                              const nextG = e.target.value as GradeLevel;
+                              updateOrphanDraft(orphan, { grade: nextG, age: getDefaultAgeForGrade(nextG) });
+                            }}
+                            className="w-full p-1.5 border border-slate-300 rounded bg-white font-semibold"
+                          >
+                            {ALL_GRADE_LEVELS.map(g => (
+                              <option key={g} value={g}>{g}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-1">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Sec.</label>
+                          <input
+                            type="text"
+                            maxLength={4}
+                            value={draft.section}
+                            onChange={(e) => updateOrphanDraft(orphan, { section: e.target.value.toUpperCase() })}
+                            className="w-full p-1.5 border border-slate-300 rounded bg-white font-bold uppercase text-center"
+                          />
+                        </div>
+                        <div className="sm:col-span-1">
+                          <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Sexo</label>
+                          <select
+                            value={draft.gender}
+                            onChange={(e) => updateOrphanDraft(orphan, { gender: e.target.value as 'M' | 'F' })}
+                            className="w-full p-1.5 border border-slate-300 rounded bg-white font-medium"
+                          >
+                            <option value="M">M</option>
+                            <option value="F">F</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <button
+                            type="button"
+                            onClick={() => handleRestoreOrphan(orphan)}
+                            className="w-full px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded font-bold flex items-center justify-center gap-1 transition-colors"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Restaurar</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Section Created Success Notice */}
           {sectionCreatedNotice && (

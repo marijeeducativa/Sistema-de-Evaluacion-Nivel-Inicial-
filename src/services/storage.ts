@@ -1,4 +1,4 @@
-import { AppState, Student, StudentEvaluationRecord, EvaluationPeriod } from '../types';
+import { AppState, Student, StudentEvaluationRecord, EvaluationPeriod, Teacher, AppUser, GradeLevel } from '../types';
 import { INITIAL_SCHOOL_INFO, INITIAL_TEACHERS, INITIAL_STUDENTS, generateInitialEvaluations, buildDefaultStudentEvaluation } from '../data/initialData';
 import { INITIAL_USERS } from '../data/initialUsers';
 import { extractFamilyName } from '../utils/familyName';
@@ -32,37 +32,79 @@ export function saveLastCronPingTime(isoOrMs: string | number): void {
 export interface PendingSyncState {
   dirtyStudentIds: string[];
   dirtyPeriodKeys: string[];
+  dirtyStructuralStudentIds?: string[];
+  deletedStudentIds?: string[];
+  dirtyUserIds?: string[];
+  deletedUserIds?: string[];
+  hasPhraseEdits?: boolean;
   hasStructuralEdits: boolean;
 }
 
 export function loadPendingSync(): PendingSyncState {
   if (typeof window === 'undefined') {
-    return { dirtyStudentIds: [], dirtyPeriodKeys: [], hasStructuralEdits: false };
+    return {
+      dirtyStudentIds: [],
+      dirtyPeriodKeys: [],
+      dirtyStructuralStudentIds: [],
+      deletedStudentIds: [],
+      dirtyUserIds: [],
+      deletedUserIds: [],
+      hasPhraseEdits: false,
+      hasStructuralEdits: false
+    };
   }
   try {
     const raw = localStorage.getItem(PENDING_SYNC_KEY);
     if (!raw) {
-      return { dirtyStudentIds: [], dirtyPeriodKeys: [], hasStructuralEdits: false };
+      return {
+        dirtyStudentIds: [],
+        dirtyPeriodKeys: [],
+        dirtyStructuralStudentIds: [],
+        deletedStudentIds: [],
+        dirtyUserIds: [],
+        deletedUserIds: [],
+        hasPhraseEdits: false,
+        hasStructuralEdits: false
+      };
     }
     const parsed = JSON.parse(raw);
     return {
       dirtyStudentIds: Array.isArray(parsed.dirtyStudentIds) ? parsed.dirtyStudentIds : [],
       dirtyPeriodKeys: Array.isArray(parsed.dirtyPeriodKeys) ? parsed.dirtyPeriodKeys : [],
+      dirtyStructuralStudentIds: Array.isArray(parsed.dirtyStructuralStudentIds) ? parsed.dirtyStructuralStudentIds : [],
+      deletedStudentIds: Array.isArray(parsed.deletedStudentIds) ? parsed.deletedStudentIds : [],
+      dirtyUserIds: Array.isArray(parsed.dirtyUserIds) ? parsed.dirtyUserIds : [],
+      deletedUserIds: Array.isArray(parsed.deletedUserIds) ? parsed.deletedUserIds : [],
+      hasPhraseEdits: Boolean(parsed.hasPhraseEdits),
       hasStructuralEdits: Boolean(parsed.hasStructuralEdits)
     };
   } catch {
-    return { dirtyStudentIds: [], dirtyPeriodKeys: [], hasStructuralEdits: false };
+    return {
+      dirtyStudentIds: [],
+      dirtyPeriodKeys: [],
+      dirtyStructuralStudentIds: [],
+      deletedStudentIds: [],
+      dirtyUserIds: [],
+      deletedUserIds: [],
+      hasPhraseEdits: false,
+      hasStructuralEdits: false
+    };
   }
 }
 
 export function savePendingSync(pending: PendingSyncState): void {
   if (typeof window === 'undefined') return;
   try {
-    if (
-      pending.dirtyStudentIds.length === 0 &&
-      pending.dirtyPeriodKeys.length === 0 &&
-      !pending.hasStructuralEdits
-    ) {
+    const hasAnything =
+      pending.dirtyStudentIds.length > 0 ||
+      pending.dirtyPeriodKeys.length > 0 ||
+      (pending.dirtyStructuralStudentIds?.length || 0) > 0 ||
+      (pending.deletedStudentIds?.length || 0) > 0 ||
+      (pending.dirtyUserIds?.length || 0) > 0 ||
+      (pending.deletedUserIds?.length || 0) > 0 ||
+      Boolean(pending.hasPhraseEdits) ||
+      pending.hasStructuralEdits;
+    if (!hasAnything) {
       localStorage.removeItem(PENDING_SYNC_KEY);
       return;
     }
@@ -451,4 +493,217 @@ export function findUnsyncedEvaluationKeys(
     studentIds: Array.from(studentIdSet),
     periodKeys
   };
+}
+
+/**
+ * Safely merges students arrays across devices by ID without ever letting one teacher/admin
+ * accidentally wipe newly created sections, moved students, or newly enrolled students.
+ */
+export function mergeStudents(
+  cloudStudents: Student[] = [],
+  localStudents: Student[] = [],
+  dirtyStructuralStudentIds?: Set<string>,
+  deletedStudentIds?: Set<string>
+): Student[] {
+  const byId = new Map<string, Student>();
+  const isDeleted = (id: string) =>
+    Boolean(deletedStudentIds?.has(id)) && !Boolean(dirtyStructuralStudentIds?.has(id));
+
+  cloudStudents.forEach(st => {
+    if (st?.id && !isDeleted(st.id)) {
+      byId.set(st.id, st);
+    }
+  });
+
+  localStudents.forEach(localSt => {
+    if (!localSt?.id || isDeleted(localSt.id)) return;
+    const cloudSt = byId.get(localSt.id);
+    if (!cloudSt) {
+      byId.set(localSt.id, localSt);
+      return;
+    }
+
+    if (dirtyStructuralStudentIds?.has(localSt.id)) {
+      byId.set(localSt.id, localSt);
+      return;
+    }
+
+    const localTime = localSt.updatedAt ? new Date(localSt.updatedAt).getTime() : 0;
+    const cloudTime = cloudSt.updatedAt ? new Date(cloudSt.updatedAt).getTime() : 0;
+    if (localTime > cloudTime) {
+      byId.set(localSt.id, localSt);
+    }
+  });
+
+  return Array.from(byId.values());
+}
+
+/**
+ * Safely merges teachers across devices without overwriting newly added sections/teachers.
+ */
+export function mergeTeachers(
+  cloudTeachers: Teacher[] = [],
+  localTeachers: Teacher[] = [],
+  preferLocal: boolean = false
+): Teacher[] {
+  const byId = new Map<string, Teacher>();
+  const bySlot = new Map<string, string>(); // grade|||section|||name -> id
+
+  const makeSlot = (t: Teacher) =>
+    `${t.grade}|||${t.section.trim().toUpperCase()}|||${t.name.trim().toLowerCase()}`;
+
+  cloudTeachers.forEach(t => {
+    if (!t?.id) return;
+    byId.set(t.id, t);
+    bySlot.set(makeSlot(t), t.id);
+  });
+
+  localTeachers.forEach(localT => {
+    if (!localT?.id) return;
+    const existingById = byId.get(localT.id);
+    if (existingById) {
+      const lTime = localT.updatedAt ? new Date(localT.updatedAt).getTime() : 0;
+      const cTime = existingById.updatedAt ? new Date(existingById.updatedAt).getTime() : 0;
+      if (preferLocal || lTime > cTime) {
+        byId.set(localT.id, localT);
+      }
+      return;
+    }
+
+    const slotKey = makeSlot(localT);
+    if (!bySlot.has(slotKey)) {
+      byId.set(localT.id, localT);
+      bySlot.set(slotKey, localT.id);
+    }
+  });
+
+  return Array.from(byId.values());
+}
+
+/**
+ * Safely merges users (including docente multi-classroom assignments) across devices.
+ */
+export function mergeUsers(
+  cloudUsers: AppUser[] = [],
+  localUsers: AppUser[] = [],
+  dirtyUserIds?: Set<string>,
+  deletedUserIds?: Set<string>
+): AppUser[] {
+  const byId = new Map<string, AppUser>();
+  const isDeleted = (id: string) =>
+    Boolean(deletedUserIds?.has(id)) && !Boolean(dirtyUserIds?.has(id));
+
+  cloudUsers.forEach(u => {
+    if (u?.id && !isDeleted(u.id)) {
+      byId.set(u.id, u);
+    }
+  });
+
+  localUsers.forEach(localU => {
+    if (!localU?.id || isDeleted(localU.id)) return;
+    const cloudU = byId.get(localU.id);
+    if (!cloudU) {
+      byId.set(localU.id, localU);
+      return;
+    }
+
+    if (dirtyUserIds?.has(localU.id)) {
+      byId.set(localU.id, localU);
+      return;
+    }
+
+    const lTime = localU.updatedAt ? new Date(localU.updatedAt).getTime() : 0;
+    const cTime = cloudU.updatedAt ? new Date(cloudU.updatedAt).getTime() : 0;
+    if (lTime > cTime) {
+      byId.set(localU.id, localU);
+      return;
+    }
+
+    // Non-destructive union of extraClassrooms if cloud wasn't explicitly overridden
+    const cloudExtra = cloudU.extraClassrooms || [];
+    const localExtra = localU.extraClassrooms || [];
+    if (localExtra.length > 0 && cTime === 0 && lTime === 0) {
+      const seen = new Set(cloudExtra.map(c => `${c.grade}|||${c.section.trim().toUpperCase()}`));
+      const mergedExtra = [...cloudExtra];
+      localExtra.forEach(c => {
+        const k = `${c.grade}|||${c.section.trim().toUpperCase()}`;
+        if (!seen.has(k) && !(cloudU.grade === c.grade && cloudU.section?.toUpperCase() === c.section.trim().toUpperCase())) {
+          mergedExtra.push(c);
+          seen.add(k);
+        }
+      });
+      if (mergedExtra.length !== cloudExtra.length) {
+        byId.set(localU.id, { ...cloudU, extraClassrooms: mergedExtra });
+      }
+    }
+  });
+
+  return Array.from(byId.values());
+}
+
+export interface OrphanEvaluationInfo {
+  studentId: string;
+  inferredGrade: GradeLevel;
+  p1Count: number;
+  p2Count: number;
+  p3Count: number;
+  hasObservations: boolean;
+  lastUpdatedAt?: string;
+}
+
+/**
+ * Detects evaluation records stored in Supabase/localStorage whose student ficha is missing
+ * (e.g. overwritten by a stale client) so Admin can restore them with all scores intact.
+ */
+export function detectOrphanEvaluations(
+  students: Student[] = [],
+  evaluations: Record<string, StudentEvaluationRecord> = {}
+): OrphanEvaluationInfo[] {
+  const existingIds = new Set(students.map(s => s.id));
+  const orphans: OrphanEvaluationInfo[] = [];
+
+  const inferGradeFromKeys = (keys: string[]): GradeLevel => {
+    if (keys.some(k => k.startsWith('p3-'))) return 'Párvulo III';
+    if (keys.some(k => k.startsWith('p2-'))) return 'Párvulo II';
+    if (keys.some(k => k.startsWith('p1-'))) return 'Párvulo I';
+    if (keys.some(k => k.startsWith('pk-'))) return 'Prekínder';
+    if (keys.some(k => k.startsWith('ki-'))) return 'Kínder';
+    if (keys.some(k => k.startsWith('prep-'))) return 'Preprimario';
+    return 'Párvulo III';
+  };
+
+  Object.entries(evaluations || {}).forEach(([studentId, rec]) => {
+    if (!rec || existingIds.has(studentId)) return;
+    const periods: EvaluationPeriod[] = ['P1', 'P2', 'P3'];
+    const p1Scores = Object.entries(rec.P1?.scores || {}).filter(([, v]) => Boolean(v));
+    const p2Scores = Object.entries(rec.P2?.scores || {}).filter(([, v]) => Boolean(v));
+    const p3Scores = Object.entries(rec.P3?.scores || {}).filter(([, v]) => Boolean(v));
+
+    const hasObs = periods.some(
+      p => Boolean(rec[p]?.observations?.strengths?.trim() || rec[p]?.observations?.recommendations?.trim())
+    );
+
+    if (p1Scores.length === 0 && p2Scores.length === 0 && p3Scores.length === 0 && !hasObs) {
+      return;
+    }
+
+    const scoredKeys = [...p1Scores, ...p2Scores, ...p3Scores].map(([k]) => k);
+    const updatedTimes = periods
+      .map(p => rec[p]?.updatedAt)
+      .filter((u): u is string => Boolean(u))
+      .sort()
+      .reverse();
+
+    orphans.push({
+      studentId,
+      inferredGrade: inferGradeFromKeys(scoredKeys),
+      p1Count: p1Scores.length,
+      p2Count: p2Scores.length,
+      p3Count: p3Scores.length,
+      hasObservations: hasObs,
+      lastUpdatedAt: updatedTimes[0]
+    });
+  });
+
+  return orphans;
 }

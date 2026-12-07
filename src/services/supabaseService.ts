@@ -1,5 +1,5 @@
 import { SupabaseConfig, AppState, CronLogEntry, CronTaskType, CustomPhrase } from '../types';
-import { mergeEvaluations } from './storage';
+import { mergeEvaluations, mergeStudents, mergeTeachers, mergeUsers } from './storage';
 
 export interface PingResult {
   success: boolean;
@@ -135,12 +135,16 @@ function isSameTimestamp(a?: string, b?: string): boolean {
 export interface SyncMergeOptions {
   dirtyStudentIds?: Set<string>;
   dirtyPeriodKeys?: Set<string>;
+  dirtyStructuralStudentIds?: Set<string>;
+  deletedStudentIds?: Set<string>;
+  dirtyUserIds?: Set<string>;
+  deletedUserIds?: Set<string>;
   forceOverwriteStructural?: boolean;
   skipPreMerge?: boolean;
   knownCloudUpdatedAt?: string;
 }
 
-function mergeCustomPhrases(
+export function mergeCustomPhrases(
   cloudPhrases: CustomPhrase[] = [],
   localPhrases: CustomPhrase[] = []
 ): CustomPhrase[] {
@@ -229,30 +233,54 @@ export async function syncStateToSupabase(
             options?.dirtyPeriodKeys
           );
 
-          const useLocalStructural = Boolean(options?.forceOverwriteStructural);
+          const deletedStudentSet = new Set<string>([
+            ...(cloud.deletedStudentIds || []),
+            ...(state.deletedStudentIds || []),
+            ...(options?.deletedStudentIds || [])
+          ]);
+          options?.dirtyStructuralStudentIds?.forEach(id => deletedStudentSet.delete(id));
+
+          const deletedUserSet = new Set<string>([
+            ...(cloud.deletedUserIds || []),
+            ...(state.deletedUserIds || []),
+            ...(options?.deletedUserIds || [])
+          ]);
+          options?.dirtyUserIds?.forEach(id => deletedUserSet.delete(id));
+
+          const mergedStudents = mergeStudents(
+            cloud.students || [],
+            state.students || [],
+            options?.dirtyStructuralStudentIds,
+            deletedStudentSet
+          );
+
+          const mergedUsers = mergeUsers(
+            cloud.users || [],
+            state.users || [],
+            options?.dirtyUserIds,
+            deletedUserSet
+          );
+
+          const mergedTeachers = mergeTeachers(
+            cloud.teachers || [],
+            state.teachers || [],
+            Boolean(options?.dirtyUserIds && options.dirtyUserIds.size > 0)
+          );
+
+          const useLocalSchoolInfo = Boolean(options?.forceOverwriteStructural);
           stateToSave = {
             ...cloud,
             ...state,
-            schoolInfo: useLocalStructural
+            schoolInfo: useLocalSchoolInfo
               ? state.schoolInfo
               : cloud.schoolInfo?.name
               ? cloud.schoolInfo
               : state.schoolInfo,
-            students: useLocalStructural
-              ? state.students
-              : cloud.students && cloud.students.length > 0
-              ? cloud.students
-              : state.students,
-            teachers: useLocalStructural
-              ? state.teachers
-              : cloud.teachers && cloud.teachers.length > 0
-              ? cloud.teachers
-              : state.teachers,
-            users: useLocalStructural
-              ? state.users
-              : cloud.users && cloud.users.length > 0
-              ? cloud.users
-              : state.users,
+            students: mergedStudents,
+            teachers: mergedTeachers,
+            users: mergedUsers,
+            deletedStudentIds: Array.from(deletedStudentSet).slice(-100),
+            deletedUserIds: Array.from(deletedUserSet).slice(-100),
             customPhrases: mergeCustomPhrases(cloud.customPhrases || [], state.customPhrases || []),
             evaluations: mergedEvaluations
           };

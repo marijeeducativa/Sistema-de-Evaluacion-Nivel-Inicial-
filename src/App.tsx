@@ -16,6 +16,9 @@ import {
   createFreshState,
   resetEvaluationsOnly,
   mergeEvaluations,
+  mergeStudents,
+  mergeTeachers,
+  mergeUsers,
   markLocalUserEdit,
   loadPendingSync,
   savePendingSync,
@@ -28,7 +31,8 @@ import {
   syncStateToSupabase, 
   fetchLatestStateFromSupabase, 
   runCronMaintenanceTask, 
-  getCronIntervalMs 
+  getCronIntervalMs,
+  mergeCustomPhrases
 } from './services/supabaseService';
 import { exportSectionSheetToExcel } from './services/excelExport';
 import { buildDefaultStudentEvaluation } from './data/initialData';
@@ -107,9 +111,28 @@ export default function App() {
     initialPendingRef.current = loadPendingSync();
   }
 
+  const computePendingStateMeta = (p: PendingSyncState) => {
+    const uniqueStudentCount = new Set([
+      ...p.dirtyStudentIds,
+      ...(p.dirtyStructuralStudentIds || []),
+      ...(p.deletedStudentIds || [])
+    ]).size;
+    const extraStructural =
+      (p.dirtyUserIds?.length || 0) +
+      (p.deletedUserIds?.length || 0) +
+      (p.hasPhraseEdits || p.hasStructuralEdits ? 1 : 0);
+    const hasPending =
+      uniqueStudentCount > 0 ||
+      p.dirtyPeriodKeys.length > 0 ||
+      extraStructural > 0;
+    const count =
+      uniqueStudentCount +
+      (uniqueStudentCount === 0 && hasPending ? Math.max(1, extraStructural) : 0);
+    return { hasPending, count };
+  };
+
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => {
-    const p = initialPendingRef.current!;
-    return p.dirtyStudentIds.length + (p.hasStructuralEdits && p.dirtyStudentIds.length === 0 ? 1 : 0);
+    return computePendingStateMeta(initialPendingRef.current!).count;
   });
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'saving' | 'synced' | 'error'>('synced');
   const [lastCloudSyncTime, setLastCloudSyncTime] = useState<string>('');
@@ -121,11 +144,14 @@ export default function App() {
   const stateRef = useRef<AppState>(state);
   const dirtyStudentIdsRef = useRef<Set<string>>(new Set(initialPendingRef.current.dirtyStudentIds));
   const dirtyPeriodKeysRef = useRef<Set<string>>(new Set(initialPendingRef.current.dirtyPeriodKeys));
+  const dirtyStructuralStudentIdsRef = useRef<Set<string>>(new Set(initialPendingRef.current.dirtyStructuralStudentIds || []));
+  const deletedStudentIdsRef = useRef<Set<string>>(new Set(initialPendingRef.current.deletedStudentIds || []));
+  const dirtyUserIdsRef = useRef<Set<string>>(new Set(initialPendingRef.current.dirtyUserIds || []));
+  const deletedUserIdsRef = useRef<Set<string>>(new Set(initialPendingRef.current.deletedUserIds || []));
+  const hasPhraseEditsRef = useRef<boolean>(Boolean(initialPendingRef.current.hasPhraseEdits));
   const hasStructuralEditsRef = useRef<boolean>(initialPendingRef.current.hasStructuralEdits);
   const hasPendingLocalSyncRef = useRef<boolean>(
-    initialPendingRef.current.dirtyStudentIds.length > 0 ||
-    initialPendingRef.current.dirtyPeriodKeys.length > 0 ||
-    initialPendingRef.current.hasStructuralEdits
+    computePendingStateMeta(initialPendingRef.current).hasPending
   );
   const skipPreMergeOnceRef = useRef(false);
   const isSyncingRef = useRef(false);
@@ -146,18 +172,17 @@ export default function App() {
     const pending: PendingSyncState = {
       dirtyStudentIds: Array.from(dirtyStudentIdsRef.current),
       dirtyPeriodKeys: Array.from(dirtyPeriodKeysRef.current),
+      dirtyStructuralStudentIds: Array.from(dirtyStructuralStudentIdsRef.current),
+      deletedStudentIds: Array.from(deletedStudentIdsRef.current),
+      dirtyUserIds: Array.from(dirtyUserIdsRef.current),
+      deletedUserIds: Array.from(deletedUserIdsRef.current),
+      hasPhraseEdits: hasPhraseEditsRef.current,
       hasStructuralEdits: hasStructuralEditsRef.current
     };
     savePendingSync(pending);
-    const hasPending =
-      pending.dirtyStudentIds.length > 0 ||
-      pending.dirtyPeriodKeys.length > 0 ||
-      pending.hasStructuralEdits;
-    hasPendingLocalSyncRef.current = hasPending;
-    const count =
-      pending.dirtyStudentIds.length +
-      (pending.hasStructuralEdits && pending.dirtyStudentIds.length === 0 ? 1 : 0);
-    setPendingSyncCount(count);
+    const meta = computePendingStateMeta(pending);
+    hasPendingLocalSyncRef.current = meta.hasPending;
+    setPendingSyncCount(meta.count);
   }, []);
 
   const markStudentsDirty = useCallback((studentIds: string[], period?: EvaluationPeriod) => {
@@ -170,6 +195,58 @@ export default function App() {
         }
       }
     });
+    persistPendingSync();
+  }, [persistPendingSync]);
+
+  const markStudentStructuralDirty = useCallback((studentIds: string[]) => {
+    markLocalUserEdit();
+    studentIds.forEach(id => {
+      if (id) {
+        dirtyStructuralStudentIdsRef.current.add(id);
+        deletedStudentIdsRef.current.delete(id);
+      }
+    });
+    persistPendingSync();
+  }, [persistPendingSync]);
+
+  const markStudentDeleted = useCallback((studentId: string) => {
+    markLocalUserEdit();
+    if (studentId) {
+      dirtyStudentIdsRef.current.delete(studentId);
+      Array.from(dirtyPeriodKeysRef.current).forEach(k => {
+        if (k.startsWith(`${studentId}|||`)) {
+          dirtyPeriodKeysRef.current.delete(k);
+        }
+      });
+      dirtyStructuralStudentIdsRef.current.delete(studentId);
+      deletedStudentIdsRef.current.add(studentId);
+    }
+    persistPendingSync();
+  }, [persistPendingSync]);
+
+  const markUserDirty = useCallback((userIds: string[]) => {
+    markLocalUserEdit();
+    userIds.forEach(id => {
+      if (id) {
+        dirtyUserIdsRef.current.add(id);
+        deletedUserIdsRef.current.delete(id);
+      }
+    });
+    persistPendingSync();
+  }, [persistPendingSync]);
+
+  const markUserDeleted = useCallback((userId: string) => {
+    markLocalUserEdit();
+    if (userId) {
+      dirtyUserIdsRef.current.delete(userId);
+      deletedUserIdsRef.current.add(userId);
+    }
+    persistPendingSync();
+  }, [persistPendingSync]);
+
+  const markPhrasesDirty = useCallback(() => {
+    markLocalUserEdit();
+    hasPhraseEditsRef.current = true;
     persistPendingSync();
   }, [persistPendingSync]);
 
@@ -200,7 +277,7 @@ export default function App() {
 
   // Keep logged-in currentUser synced when users list updates from cloud
   useEffect(() => {
-    if (!currentUser || hasStructuralEditsRef.current) return;
+    if (!currentUser || hasStructuralEditsRef.current || dirtyUserIdsRef.current.has(currentUser.id)) return;
     const updated = (state.users || []).find(u => u.id === currentUser.id);
     if (updated && JSON.stringify(updated) !== JSON.stringify(currentUser)) {
       setCurrentUser(updated);
@@ -268,11 +345,48 @@ export default function App() {
             dirtyPeriodKeysRef.current
           );
 
+          const deletedStudentSet = new Set<string>([
+            ...(res.data!.deletedStudentIds || []),
+            ...(prev.deletedStudentIds || []),
+            ...Array.from(deletedStudentIdsRef.current)
+          ]);
+          dirtyStructuralStudentIdsRef.current.forEach(id => deletedStudentSet.delete(id));
+
+          const deletedUserSet = new Set<string>([
+            ...(res.data!.deletedUserIds || []),
+            ...(prev.deletedUserIds || []),
+            ...Array.from(deletedUserIdsRef.current)
+          ]);
+          dirtyUserIdsRef.current.forEach(id => deletedUserSet.delete(id));
+
+          const mergedStudents = mergeStudents(
+            normalizedStudents,
+            prev.students || [],
+            dirtyStructuralStudentIdsRef.current,
+            deletedStudentSet
+          );
+
+          const mergedUsers = mergeUsers(
+            res.data!.users || [],
+            prev.users || [],
+            dirtyUserIdsRef.current,
+            deletedUserSet
+          );
+
+          const mergedTeachers = mergeTeachers(
+            res.data!.teachers || [],
+            prev.teachers || [],
+            dirtyUserIdsRef.current.size > 0
+          );
+
+          const mergedPhrases = mergeCustomPhrases(
+            res.data!.customPhrases || [],
+            prev.customPhrases || []
+          );
+
           const activeUser = currentUserRef.current;
           const isDocente = activeUser?.role === 'docente';
-          const syncedUsers = hasStructuralEditsRef.current
-            ? prev.users
-            : ((res.data!.users && res.data!.users.length > 0) ? res.data!.users : prev.users);
+          const syncedUsers = mergedUsers.length > 0 ? mergedUsers : prev.users;
           const refreshedActiveUser = isDocente
             ? (syncedUsers?.find(u => u.id === activeUser?.id) || activeUser)
             : activeUser;
@@ -289,19 +403,16 @@ export default function App() {
 
           const mergedState: AppState = {
             ...res.data!,
-            students: hasStructuralEditsRef.current
-              ? prev.students
-              : (normalizedStudents.length > 0 ? normalizedStudents : prev.students),
-            teachers: hasStructuralEditsRef.current
-              ? prev.teachers
-              : (res.data!.teachers && res.data!.teachers.length > 0 ? res.data!.teachers : prev.teachers),
+            students: mergedStudents.length > 0 ? mergedStudents : prev.students,
+            teachers: mergedTeachers.length > 0 ? mergedTeachers : prev.teachers,
             schoolInfo: hasStructuralEditsRef.current ? prev.schoolInfo : (res.data!.schoolInfo || prev.schoolInfo),
+            customPhrases: mergedPhrases,
+            deletedStudentIds: Array.from(deletedStudentSet).slice(-100),
+            deletedUserIds: Array.from(deletedUserSet).slice(-100),
             evaluations: mergedEvaluations,
             selectedGrade: targetGrade,
             selectedSection: targetSection,
-            users: hasStructuralEditsRef.current
-              ? prev.users
-              : ((res.data!.users && res.data!.users.length > 0) ? res.data!.users : prev.users),
+            users: syncedUsers,
             supabaseConfig: {
               ...res.data!.supabaseConfig,
               ...prev.supabaseConfig,
@@ -364,6 +475,11 @@ export default function App() {
 
     const dirtyStudentsSnapshot = new Set(dirtyStudentIdsRef.current);
     const dirtyPeriodsSnapshot = new Set(dirtyPeriodKeysRef.current);
+    const dirtyStructuralStudentsSnapshot = new Set(dirtyStructuralStudentIdsRef.current);
+    const deletedStudentsSnapshot = new Set(deletedStudentIdsRef.current);
+    const dirtyUsersSnapshot = new Set(dirtyUserIdsRef.current);
+    const deletedUsersSnapshot = new Set(deletedUserIdsRef.current);
+    const hasPhrasesSnapshot = hasPhraseEditsRef.current;
     const forceStructural = hasStructuralEditsRef.current;
     const skipPreMerge = skipPreMergeOnceRef.current;
 
@@ -371,6 +487,10 @@ export default function App() {
       const res = await syncStateToSupabase(targetState, undefined, {
         dirtyStudentIds: dirtyStudentsSnapshot,
         dirtyPeriodKeys: dirtyPeriodsSnapshot,
+        dirtyStructuralStudentIds: dirtyStructuralStudentsSnapshot,
+        deletedStudentIds: deletedStudentsSnapshot,
+        dirtyUserIds: dirtyUsersSnapshot,
+        deletedUserIds: deletedUsersSnapshot,
         forceOverwriteStructural: forceStructural,
         skipPreMerge,
         knownCloudUpdatedAt: skipPreMerge ? undefined : (lastKnownCloudUpdatedAtRef.current || undefined)
@@ -384,8 +504,23 @@ export default function App() {
 
         dirtyStudentsSnapshot.forEach(id => dirtyStudentIdsRef.current.delete(id));
         dirtyPeriodsSnapshot.forEach(key => dirtyPeriodKeysRef.current.delete(key));
+        dirtyStructuralStudentsSnapshot.forEach(id => dirtyStructuralStudentIdsRef.current.delete(id));
+        deletedStudentsSnapshot.forEach(id => deletedStudentIdsRef.current.delete(id));
+        dirtyUsersSnapshot.forEach(id => dirtyUserIdsRef.current.delete(id));
+        deletedUsersSnapshot.forEach(id => deletedUserIdsRef.current.delete(id));
+        if (hasPhrasesSnapshot) {
+          hasPhraseEditsRef.current = false;
+        }
 
-        if (dirtyStudentIdsRef.current.size === 0 && dirtyPeriodKeysRef.current.size === 0) {
+        if (
+          dirtyStudentIdsRef.current.size === 0 &&
+          dirtyPeriodKeysRef.current.size === 0 &&
+          dirtyStructuralStudentIdsRef.current.size === 0 &&
+          deletedStudentIdsRef.current.size === 0 &&
+          dirtyUserIdsRef.current.size === 0 &&
+          deletedUserIdsRef.current.size === 0 &&
+          !hasPhraseEditsRef.current
+        ) {
           hasStructuralEditsRef.current = false;
           skipPreMergeOnceRef.current = false;
         }
@@ -401,11 +536,52 @@ export default function App() {
               dirtyStudentIdsRef.current,
               dirtyPeriodKeysRef.current
             );
+            const deletedStudentSet = new Set<string>([
+              ...(res.mergedState!.deletedStudentIds || []),
+              ...(prev.deletedStudentIds || []),
+              ...Array.from(deletedStudentIdsRef.current)
+            ]);
+            dirtyStructuralStudentIdsRef.current.forEach(id => deletedStudentSet.delete(id));
+            const deletedUserSet = new Set<string>([
+              ...(res.mergedState!.deletedUserIds || []),
+              ...(prev.deletedUserIds || []),
+              ...Array.from(deletedUserIdsRef.current)
+            ]);
+            dirtyUserIdsRef.current.forEach(id => deletedUserSet.delete(id));
+
+            const mergedStudents = mergeStudents(
+              res.mergedState!.students || [],
+              prev.students || [],
+              dirtyStructuralStudentIdsRef.current,
+              deletedStudentSet
+            );
+            const mergedUsers = mergeUsers(
+              res.mergedState!.users || [],
+              prev.users || [],
+              dirtyUserIdsRef.current,
+              deletedUserSet
+            );
+            const mergedTeachers = mergeTeachers(
+              res.mergedState!.teachers || [],
+              prev.teachers || [],
+              dirtyUserIdsRef.current.size > 0
+            );
+            const mergedPhrases = mergeCustomPhrases(
+              res.mergedState!.customPhrases || [],
+              prev.customPhrases || []
+            );
+
             const activeDocenteClassroom = isDocente
               ? getTeacherActiveClassroom(activeUser, prev.selectedGrade, prev.selectedSection)
               : null;
             const next: AppState = {
               ...res.mergedState!,
+              students: mergedStudents,
+              users: mergedUsers,
+              teachers: mergedTeachers,
+              customPhrases: mergedPhrases,
+              deletedStudentIds: Array.from(deletedStudentSet).slice(-100),
+              deletedUserIds: Array.from(deletedUserSet).slice(-100),
               evaluations: mergedEvaluations,
               selectedGrade: activeDocenteClassroom ? activeDocenteClassroom.grade : prev.selectedGrade,
               selectedSection: activeDocenteClassroom ? activeDocenteClassroom.section : prev.selectedSection,
@@ -627,7 +803,7 @@ export default function App() {
   ]);
 
   const handleAddCustomPhrase = (newPhrase: CustomPhrase) => {
-    markStructuralDirty();
+    markPhrasesDirty();
     setState(prev => ({
       ...prev,
       customPhrases: [...(prev.customPhrases || []), newPhrase]
@@ -670,10 +846,11 @@ export default function App() {
   };
 
   const handleUpdatePassword = async (userId: string, newPassword: string): Promise<boolean> => {
-    markStructuralDirty();
+    const now = new Date().toISOString();
+    markUserDirty([userId]);
     setState(prev => {
       const updatedUsers = (prev.users || []).map(u => 
-        u.id === userId ? { ...u, password: newPassword } : u
+        u.id === userId ? { ...u, password: newPassword, updatedAt: now } : u
       );
       const nextState = { ...prev, users: updatedUsers };
       saveStateToStorage(nextState);
@@ -681,7 +858,7 @@ export default function App() {
     });
 
     if (currentUser && currentUser.id === userId) {
-      setCurrentUser(prev => prev ? { ...prev, password: newPassword } : null);
+      setCurrentUser(prev => prev ? { ...prev, password: newPassword, updatedAt: now } : null);
     }
 
     return true;
@@ -693,6 +870,7 @@ export default function App() {
     user: AppUser,
     previousName?: string
   ): AppState['teachers'] => {
+    const now = new Date().toISOString();
     const assigned = getUserAssignedClassrooms(user);
     const prevLower = previousName?.trim().toLowerCase();
     const currLower = user.name.trim().toLowerCase();
@@ -715,7 +893,8 @@ export default function App() {
         result[existingIdx] = {
           ...result[existingIdx],
           name: user.name,
-          phone: user.phone || result[existingIdx].phone
+          phone: user.phone || result[existingIdx].phone,
+          updatedAt: now
         };
       } else {
         result.push({
@@ -723,7 +902,8 @@ export default function App() {
           name: user.name,
           grade: c.grade,
           section: c.section,
-          phone: user.phone
+          phone: user.phone,
+          updatedAt: now
         });
       }
     });
@@ -732,12 +912,14 @@ export default function App() {
   };
 
   const handleCreateUser = (newUser: Omit<AppUser, 'id' | 'createdAt'>) => {
-    markStructuralDirty();
+    const now = new Date().toISOString();
     const created: AppUser = {
       ...newUser,
       id: `user_${Date.now()}`,
-      createdAt: new Date().toISOString()
+      createdAt: now,
+      updatedAt: now
     };
+    markUserDirty([created.id]);
 
     setState(prev => {
       const users = [...(prev.users || []), created];
@@ -752,12 +934,16 @@ export default function App() {
   };
 
   const handleUpdateUser = (updatedUser: AppUser) => {
-    markStructuralDirty();
+    const stampedUser: AppUser = {
+      ...updatedUser,
+      updatedAt: new Date().toISOString()
+    };
+    markUserDirty([stampedUser.id]);
     setState(prev => {
-      const previousUser = (prev.users || []).find(u => u.id === updatedUser.id);
-      const users = (prev.users || []).map(u => u.id === updatedUser.id ? updatedUser : u);
-      const teachers = updatedUser.role === 'docente'
-        ? syncTeachersForDocente(prev.teachers, updatedUser, previousUser?.name)
+      const previousUser = (prev.users || []).find(u => u.id === stampedUser.id);
+      const users = (prev.users || []).map(u => u.id === stampedUser.id ? stampedUser : u);
+      const teachers = stampedUser.role === 'docente'
+        ? syncTeachersForDocente(prev.teachers, stampedUser, previousUser?.name)
         : prev.teachers;
 
       const nextState = { ...prev, users, teachers };
@@ -765,16 +951,17 @@ export default function App() {
       return nextState;
     });
 
-    if (currentUser && currentUser.id === updatedUser.id) {
-      setCurrentUser(updatedUser);
+    if (currentUser && currentUser.id === stampedUser.id) {
+      setCurrentUser(stampedUser);
     }
   };
 
   const handleDeleteUser = (userId: string) => {
-    markStructuralDirty();
+    markUserDeleted(userId);
     setState(prev => {
       const users = (prev.users || []).filter(u => u.id !== userId);
-      const nextState = { ...prev, users };
+      const nextDeletedUsers = Array.from(new Set([...(prev.deletedUserIds || []), userId])).slice(-100);
+      const nextState = { ...prev, users, deletedUserIds: nextDeletedUsers };
       saveStateToStorage(nextState);
       return nextState;
     });
@@ -790,7 +977,8 @@ export default function App() {
     const cleanSection = section.trim().toUpperCase();
     if (!cleanSection) return;
 
-    markStructuralDirty();
+    const now = new Date().toISOString();
+    markUserDirty([teacherUserId || '__teacher_section__']);
     let updatedLoggedInUser: AppUser | null = null;
 
     setState(prev => {
@@ -807,6 +995,7 @@ export default function App() {
           const updatedUser: AppUser = selectedUser.grade && selectedUser.section
             ? {
                 ...selectedUser,
+                updatedAt: now,
                 extraClassrooms: [
                   ...(selectedUser.extraClassrooms || []),
                   { grade, section: cleanSection }
@@ -814,6 +1003,7 @@ export default function App() {
               }
             : {
                 ...selectedUser,
+                updatedAt: now,
                 grade,
                 section: cleanSection
               };
@@ -832,7 +1022,8 @@ export default function App() {
           nextTeachers[existingTeacherIdx] = {
             ...nextTeachers[existingTeacherIdx],
             name: teacherName,
-            phone: teacherPhone || nextTeachers[existingTeacherIdx].phone
+            phone: teacherPhone || nextTeachers[existingTeacherIdx].phone,
+            updatedAt: now
           };
         } else {
           nextTeachers.push({
@@ -840,7 +1031,8 @@ export default function App() {
             name: teacherName,
             grade,
             section: cleanSection,
-            phone: teacherPhone
+            phone: teacherPhone,
+            updatedAt: now
           });
         }
       }
@@ -1186,35 +1378,71 @@ export default function App() {
 
   // Student CRUD
   const handleAddStudent = (newStudent: Student) => {
-    markStructuralDirty();
-    markStudentsDirty([newStudent.id]);
+    const stampedStudent: Student = {
+      ...newStudent,
+      updatedAt: new Date().toISOString()
+    };
+    markStudentStructuralDirty([stampedStudent.id]);
+    markStudentsDirty([stampedStudent.id]);
     setState(prev => ({
       ...prev,
-      students: [...prev.students, newStudent],
+      students: [...prev.students, stampedStudent],
+      deletedStudentIds: (prev.deletedStudentIds || []).filter(id => id !== stampedStudent.id),
       evaluations: {
         ...prev.evaluations,
-        [newStudent.id]: buildDefaultStudentEvaluation(newStudent)
+        [stampedStudent.id]: prev.evaluations[stampedStudent.id] || buildDefaultStudentEvaluation(stampedStudent)
       }
     }));
   };
 
+  const handleRestoreOrphanStudent = (student: Student) => {
+    const restored: Student = {
+      ...student,
+      updatedAt: new Date().toISOString()
+    };
+    markStudentStructuralDirty([restored.id]);
+    markStudentsDirty([restored.id]);
+    setState(prev => {
+      const exists = prev.students.some(s => s.id === restored.id);
+      const nextStudents = exists
+        ? prev.students.map(s => (s.id === restored.id ? restored : s))
+        : [...prev.students, restored];
+      return {
+        ...prev,
+        students: nextStudents,
+        deletedStudentIds: (prev.deletedStudentIds || []).filter(id => id !== restored.id),
+        evaluations: {
+          ...prev.evaluations,
+          [restored.id]: prev.evaluations[restored.id] || buildDefaultStudentEvaluation(restored)
+        },
+        selectedGrade: restored.grade,
+        selectedSection: restored.section
+      };
+    });
+  };
+
   const handleUpdateStudent = (updatedStudent: Student) => {
-    markStructuralDirty();
+    const stampedStudent: Student = {
+      ...updatedStudent,
+      updatedAt: new Date().toISOString()
+    };
+    markStudentStructuralDirty([stampedStudent.id]);
     setState(prev => ({
       ...prev,
-      students: prev.students.map(s => s.id === updatedStudent.id ? updatedStudent : s)
+      students: prev.students.map(s => s.id === stampedStudent.id ? stampedStudent : s)
     }));
   };
 
   const handleDeleteStudent = (studentId: string) => {
-    skipPreMergeOnceRef.current = true;
-    markStructuralDirty();
+    markStudentDeleted(studentId);
     setState(prev => {
       const nextEvals = { ...prev.evaluations };
       delete nextEvals[studentId];
+      const nextDeleted = Array.from(new Set([...(prev.deletedStudentIds || []), studentId])).slice(-100);
       return {
         ...prev,
         students: prev.students.filter(s => s.id !== studentId),
+        deletedStudentIds: nextDeleted,
         evaluations: nextEvals
       };
     });
@@ -1228,7 +1456,8 @@ export default function App() {
     newAge?: number,
     options?: { navigateToDestination?: boolean }
   ) => {
-    markStructuralDirty();
+    const now = new Date().toISOString();
+    markStudentStructuralDirty([studentId]);
     markStudentsDirty([studentId]);
     setState(prev => {
       const student = prev.students.find(s => s.id === studentId);
@@ -1240,7 +1469,8 @@ export default function App() {
         ...student,
         grade: targetGrade,
         section: targetSection,
-        age: newAge !== undefined ? newAge : student.age
+        age: newAge !== undefined ? newAge : student.age,
+        updatedAt: now
       };
 
       const studentRec = prev.evaluations[studentId] || buildDefaultStudentEvaluation(student);
@@ -1279,7 +1509,7 @@ export default function App() {
               recommendations: periodData.observations?.recommendations || ''
             },
             attendance: { ...periodData.attendance },
-            updatedAt: new Date().toISOString()
+            updatedAt: bumpPeriodTimestamp(periodData.updatedAt)
           };
         });
       }
@@ -1306,7 +1536,8 @@ export default function App() {
     targetSection: string,
     options?: { navigateToDestination?: boolean }
   ) => {
-    markStructuralDirty();
+    const now = new Date().toISOString();
+    markStudentStructuralDirty(studentIds);
     markStudentsDirty(studentIds);
     setState(prev => {
       let nextStudents = [...prev.students];
@@ -1318,7 +1549,9 @@ export default function App() {
 
         const isGradeChange = student.grade !== targetGrade;
         const oldGrade = student.grade;
-        nextStudents = nextStudents.map(s => s.id === studentId ? { ...s, grade: targetGrade, section: targetSection } : s);
+        nextStudents = nextStudents.map(s =>
+          s.id === studentId ? { ...s, grade: targetGrade, section: targetSection, updatedAt: now } : s
+        );
 
         const studentRec = nextEvaluations[studentId] || buildDefaultStudentEvaluation(student);
         let updatedStudentRec = { ...studentRec };
@@ -1356,7 +1589,7 @@ export default function App() {
                 recommendations: periodData.observations?.recommendations || ''
               },
               attendance: { ...periodData.attendance },
-              updatedAt: new Date().toISOString()
+              updatedAt: bumpPeriodTimestamp(periodData.updatedAt)
             };
           });
         }
@@ -1460,27 +1693,33 @@ export default function App() {
     );
 
     // Merge any missing students from the backup belonging to this classroom
-    let addedMissingStudents = false;
+    const addedMissingStudentIds: string[] = [];
+    const now = new Date().toISOString();
     (imported.students || []).forEach(st => {
       if (st && st.grade === grade && st.section.trim().toUpperCase() === cleanSection && !idSet.has(st.id)) {
-        nextStudents.push(st);
+        nextStudents.push({ ...st, updatedAt: st.updatedAt || now });
         idSet.add(st.id);
-        addedMissingStudents = true;
+        addedMissingStudentIds.push(st.id);
       }
     });
-    if (addedMissingStudents) {
-      hasStructuralEditsRef.current = true;
+    if (addedMissingStudentIds.length > 0) {
+      markStudentStructuralDirty(addedMissingStudentIds);
     }
 
     // Merge any custom phrases present in backup
     const existingPhraseIds = new Set((current.customPhrases || []).map(p => p.id));
     const mergedPhrases = [...(current.customPhrases || [])];
+    let addedPhrases = false;
     (imported.customPhrases || []).forEach(p => {
       if (p?.id && !existingPhraseIds.has(p.id)) {
         mergedPhrases.push(p);
         existingPhraseIds.add(p.id);
+        addedPhrases = true;
       }
     });
+    if (addedPhrases) {
+      markPhrasesDirty();
+    }
 
     const nextEvaluations = { ...current.evaluations };
     const importedStudentIds: string[] = [];
@@ -1780,6 +2019,7 @@ export default function App() {
         onAddStudent={handleAddStudent}
         onUpdateStudent={handleUpdateStudent}
         onDeleteStudent={handleDeleteStudent}
+        onRestoreOrphanStudent={handleRestoreOrphanStudent}
         onSelectClassroom={handleSelectClassroom}
         onCreateSection={handleCreateSection}
         onOpenMoveStudent={(studentId) => {

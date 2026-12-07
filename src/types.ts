@@ -36,6 +36,7 @@ export interface Student {
   schoolCode?: string;
   schoolName?: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Teacher {
@@ -44,6 +45,7 @@ export interface Teacher {
   grade: GradeLevel;
   section: string;
   phone?: string;
+  updatedAt?: string;
 }
 
 export interface PeriodEvaluation {
@@ -145,6 +147,7 @@ export interface AppUser {
   avatarUrl?: string;
   lastLogin?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AppState {
@@ -154,6 +157,8 @@ export interface AppState {
   evaluations: Record<string, StudentEvaluationRecord>;
   supabaseConfig: SupabaseConfig;
   customPhrases?: CustomPhrase[];
+  deletedStudentIds?: string[];
+  deletedUserIds?: string[];
   selectedGrade: GradeLevel;
   selectedSection: string;
   currentPeriod: EvaluationPeriod;

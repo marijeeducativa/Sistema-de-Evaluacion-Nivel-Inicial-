@@ -44,31 +44,31 @@ export function extractFamilyName(fullName: string): string {
 
   // Handle specific known compound surnames in Dominican Republic:
   if (upper.includes('DE LA CRUZ')) {
-    const match = upper.match(/DE LA CRUZ\s+[A-ZÁÉÍÓÚÑ]+/);
+    const match = upper.match(/DE LA CRUZ\s+[A-ZÁÉÍÓÚÜÑ]+/);
     if (match) return 'Familia ' + toTitleCase(match[0]);
     return 'Familia ' + toTitleCase('De la Cruz');
   }
 
   if (upper.includes('DE LOS SANTOS')) {
-    const match = upper.match(/[A-ZÁÉÍÓÚÑ]+\s+DE LOS SANTOS/);
+    const match = upper.match(/[A-ZÁÉÍÓÚÜÑ]+\s+DE LOS SANTOS/);
     if (match) return 'Familia ' + toTitleCase(match[0]);
     return 'Familia ' + toTitleCase('De los Santos');
   }
 
-  if (upper.includes('DE LEON')) {
-    const match = upper.match(/DE LEON\s+[A-ZÁÉÍÓÚÑ]+/);
+  if (/DE LE[OÓ]N/.test(upper)) {
+    const match = upper.match(/DE LE[OÓ]N\s+[A-ZÁÉÍÓÚÜÑ]+/);
     if (match) return 'Familia ' + toTitleCase(match[0]);
-    return 'Familia ' + toTitleCase('De Leon');
+    return 'Familia ' + toTitleCase('De León');
   }
 
   if (upper.includes('DE OLEO')) {
-    const match = upper.match(/[A-ZÁÉÍÓÚÑ]+\s+DE OLEO/);
+    const match = upper.match(/[A-ZÁÉÍÓÚÜÑ]+\s+DE OLEO/);
     if (match) return 'Familia ' + toTitleCase(match[0]);
     return 'Familia ' + toTitleCase('De Oleo');
   }
 
   if (upper.includes('DEL ROSARIO')) {
-    const match = upper.match(/[A-ZÁÉÍÓÚÑ]+\s+DEL ROSARIO/);
+    const match = upper.match(/[A-ZÁÉÍÓÚÜÑ]+\s+DEL ROSARIO/);
     if (match) return 'Familia ' + toTitleCase(match[0]);
     return 'Familia ' + toTitleCase('Del Rosario');
   }
